@@ -277,13 +277,15 @@ class ArgosTelegramBot:
         text: str,
         reply_markup: Optional[InlineKeyboardMarkup] = None,
         attempts: int = 3,
+        chat_id: Optional[int] = None,
     ) -> Optional[int]:
-        if not self.is_enabled or self.app is None or self.settings.telegram_chat_id is None:
+        target_chat = chat_id if chat_id is not None else self.settings.telegram_chat_id
+        if not self.is_enabled or self.app is None or target_chat is None:
             return None
         for attempt in range(1, max(1, attempts) + 1):
             try:
                 msg = await self.app.bot.send_message(
-                    chat_id=self.settings.telegram_chat_id,
+                    chat_id=target_chat,
                     text=text,
                     parse_mode=ParseMode.HTML,
                     reply_markup=reply_markup,
@@ -320,8 +322,9 @@ class ArgosTelegramBot:
             listing = session.get(Listing, listing_id)
             if not item or not listing:
                 return None
+            target_chat = item.owner.telegram_chat_id if item.owner and item.owner.telegram_chat_id else None
             text = format_deal_alert(item, listing, alert_reason)
-        return await self._send_safe(text, reply_markup=deal_quiesce_keyboard(listing_id))
+        return await self._send_safe(text, reply_markup=deal_quiesce_keyboard(listing_id), chat_id=target_chat)
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._authorized(update) or not update.message:

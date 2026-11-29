@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from argos.config import Settings, get_settings
 from argos.db import get_session
+from argos.geo import settings_for_user
 from argos.inductor import upsert_provider_gap
 from argos.providers.link_resolver import domain_of
 from argos.models import (
@@ -292,6 +293,7 @@ async def run_provider_for_item(
             return {"provider": provider_name, "skipped": True, "reason": "missing_item"}
         if not _can_afford_provider(session, provider, settings):
             return {"provider": provider_name, "skipped": True, "reason": "budget_exhausted"}
+        eff_settings = settings_for_user(settings, item.owner)
         # Detach snapshot values needed for async HTTP search outside session lock.
         item_snapshot = WatchItem(
             id=item.id,
@@ -311,14 +313,14 @@ async def run_provider_for_item(
             status=item.status,
         )
 
-    result = await provider.search(item_snapshot, settings)
+    result = await provider.search(item_snapshot, eff_settings)
 
     # Evaluate candidates (calling optional Ollama vet outside DB transaction).
     evaluated: List[tuple] = []
     for raw in result.listings:
-        ev = evaluate_listing(raw, item_snapshot, settings)
+        ev = evaluate_listing(raw, item_snapshot, eff_settings)
         if ev.passed:
-            ev = await vet_deal_with_ai(raw, item_snapshot, ev, settings)
+            ev = await vet_deal_with_ai(raw, item_snapshot, ev, eff_settings)
         evaluated.append((raw, ev))
 
     pending_alerts: List[tuple[int, str]] = []

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from argos.config import Settings
-from argos.models import ApiUsageLog, HermesActivity, Listing, ProviderGap, WatchItem, utcnow
+from argos.models import ApiUsageLog, HermesActivity, Listing, ProviderGap, User, WatchItem, utcnow
 from argos.providers.registry import get_provider, list_providers
 from argos.scheduler import effective_interval_minutes
 
@@ -384,6 +384,14 @@ def build_item_companion_view(
 
     return {
         "id": item.id,
+        "user_id": item.user_id,
+        "owner": {
+            "id": item.owner.id,
+            "username": item.owner.username,
+            "display_name": item.owner.display_name,
+            "home_postal": item.owner.home_postal,
+            "craigslist_site": item.owner.craigslist_site,
+        } if item.owner else None,
         "name": item.name,
         "raw_request": item.raw_request,
         "category": item.category,
@@ -419,18 +427,26 @@ def build_item_companion_view(
     }
 
 
-def build_dashboard_payload(session: Session, settings: Settings) -> Dict[str, Any]:
+def build_dashboard_payload(
+    session: Session, settings: Settings, user_id: Optional[int] = None
+) -> Dict[str, Any]:
     """Assemble the complete companion dashboard state in a single query pass."""
-    items = session.scalars(
+    stmt = (
         select(WatchItem)
         .where(WatchItem.status != "archived")
         .options(
+            selectinload(WatchItem.owner),
             selectinload(WatchItem.benchmarks),
             selectinload(WatchItem.listings),
             selectinload(WatchItem.run_states),
         )
         .order_by(WatchItem.id.asc())
-    ).all()
+    )
+    if user_id is not None:
+        stmt = stmt.where(WatchItem.user_id == user_id)
+    items = session.scalars(stmt).all()
+    users = session.scalars(select(User).order_by(User.id.asc())).all()
+    active_owner = next((u for u in users if u.id == user_id), None) if user_id is not None else None
 
     gaps = session.scalars(
         select(ProviderGap).order_by(ProviderGap.occurrences.desc(), ProviderGap.domain.asc())
@@ -498,8 +514,21 @@ def build_dashboard_payload(session: Session, settings: Settings) -> Dict[str, A
         for g in gaps
     ]
 
+    user_rows = [
+        {
+            "id": u.id,
+            "username": u.username,
+            "display_name": u.display_name,
+            "home_postal": u.home_postal,
+            "craigslist_site": u.craigslist_site,
+            "facebook_city_slug": u.facebook_city_slug,
+            "is_admin": u.is_admin,
+        }
+        for u in users
+    ]
     return {
-        "home_postal": settings.home_postal,
+        "home_postal": active_owner.home_postal if active_owner else settings.home_postal,
+        "users": user_rows,
         "summary": {
             "watches_total": len(enriched_items),
             "watches_active": sum(1 for i in enriched_items if i["status"] == "active"),

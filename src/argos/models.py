@@ -27,12 +27,39 @@ class Base(DeclarativeBase):
     """Base ORM class."""
 
 
+class User(Base):
+    """Family account with independent watches, API token, and secondhand locale."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    api_token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    home_postal: Mapped[str] = mapped_column(String(24), default="76227", nullable=False)
+    home_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    home_lon: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    craigslist_site: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
+    facebook_city_slug: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
+    telegram_chat_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    watch_items: Mapped[List["WatchItem"]] = relationship(back_populates="owner")
+
+
 class WatchItem(Base):
     """An inducted item or bundle watched across secondhand and retail sources."""
 
     __tablename__ = "watch_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     raw_request: Mapped[str] = mapped_column(Text, nullable=False)
     category: Mapped[str] = mapped_column(String(100), default="general", nullable=False)
@@ -66,6 +93,7 @@ class WatchItem(Base):
         DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    owner: Mapped[Optional["User"]] = relationship(back_populates="watch_items")
     benchmarks: Mapped[List["PriceBenchmark"]] = relationship(
         back_populates="watch_item", cascade="all, delete-orphan"
     )

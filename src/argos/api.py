@@ -18,7 +18,15 @@ from sqlalchemy import func, select
 from argos import __version__
 from argos.companion import build_dashboard_payload, build_hermes_status_payload
 from argos.config import Settings, get_settings
-from argos.db import check_db_health, get_session, init_db
+from argos.db import (
+    check_db_health,
+    ensure_default_admin,
+    get_session,
+    hash_password,
+    init_db,
+    verify_password,
+)
+from argos.geo import geocode_postal
 from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
 from argos.inductor import induct_item, reinduct_item, upsert_provider_gap
 from argos.models import (
@@ -27,6 +35,7 @@ from argos.models import (
     Listing,
     PriceBenchmark,
     ProviderGap,
+    User,
     ProviderRunState,
     WatchItem,
     utcnow,
@@ -47,6 +56,34 @@ logger = logging.getLogger(__name__)
 _BASE_DIR = Path(__file__).resolve().parent
 _TEMPLATES_DIR = _BASE_DIR / "templates"
 _STATIC_DIR = _BASE_DIR / "static"
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    display_name: str = Field(..., min_length=1, max_length=120)
+    password: str = ""
+    home_postal: str = "76227"
+    craigslist_site: str = "dallas"
+    facebook_city_slug: str = "dallas"
+    telegram_chat_id: Optional[int] = None
+    is_admin: bool = False
+
+
+class UserPatchRequest(BaseModel):
+    display_name: Optional[str] = None
+    password: Optional[str] = None
+    home_postal: Optional[str] = None
+    home_lat: Optional[float] = None
+    home_lon: Optional[float] = None
+    craigslist_site: Optional[str] = None
+    facebook_city_slug: Optional[str] = None
+    telegram_chat_id: Optional[int] = None
+
+
+class LoginRequest(BaseModel):
+    username: Optional[str] = None
+    password: str = ""
+    api_token: Optional[str] = None
 
 
 class InductRequest(BaseModel):
@@ -140,6 +177,7 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
     ts = int(item.updated_at.timestamp()) if item.updated_at else 0
     data = {
         "id": item.id,
+        "user_id": item.user_id,
         "name": item.name,
         "raw_request": item.raw_request,
         "category": item.category,
@@ -244,19 +282,61 @@ def create_app(
 
     app = FastAPI(title="Argos Deal Intelligence", version=__version__, lifespan=lifespan)
 
+    def _serialize_user(u: User, include_token: bool = False) -> dict:
+        out = {
+            "id": u.id,
+            "username": u.username,
+            "display_name": u.display_name,
+            "is_admin": u.is_admin,
+            "home_postal": u.home_postal,
+            "home_lat": u.home_lat,
+            "home_lon": u.home_lon,
+            "craigslist_site": u.craigslist_site,
+            "facebook_city_slug": u.facebook_city_slug,
+            "telegram_chat_id": u.telegram_chat_id,
+            "created_at": u.created_at.isoformat() if u.created_at else None,
+        }
+        if include_token:
+            out["api_token"] = u.api_token
+        return out
+
+    def _resolve_caller(request: Request, session) -> tuple[Optional[User], bool]:
+        auth = request.headers.get("authorization") or ""
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        header_key = (request.headers.get("x-api-key") or "").strip()
+        candidate = bearer or header_key
+        if candidate:
+            if cfg.argos_api_key and secrets.compare_digest(candidate, cfg.argos_api_key):
+                return ensure_default_admin(session), True
+            u = session.scalar(select(User).where(User.api_token == candidate))
+            if u:
+                return u, True
+            return None, False
+        return ensure_default_admin(session), False
+
     @app.middleware("http")
     async def api_key_guard(request: Request, call_next):
-        if (
+        request.state.user_id = None
+        request.state.is_admin = True
+        auth = request.headers.get("authorization") or ""
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        header_key = (request.headers.get("x-api-key") or "").strip()
+        candidate = bearer or header_key
+
+        if candidate:
+            with get_session() as session:
+                caller, ok = _resolve_caller(request, session)
+            if not ok or caller is None:
+                return JSONResponse(status_code=401, content={"detail": "Invalid API token"})
+            request.state.user_id = caller.id
+            request.state.is_admin = caller.is_admin
+        elif (
             cfg.argos_api_key
             and request.method in ("POST", "PATCH", "PUT", "DELETE")
             and request.url.path.startswith("/api/")
+            and request.url.path != "/api/auth/login"
         ):
-            auth = request.headers.get("authorization") or ""
-            bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            header_key = (request.headers.get("x-api-key") or "").strip()
-            candidate = bearer or header_key
-            if not candidate or not secrets.compare_digest(candidate, cfg.argos_api_key):
-                return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
         return await call_next(request)
     app.state.settings = cfg
     app.state.bot = bot
@@ -305,9 +385,89 @@ def create_app(
         )
 
     @app.get("/api/dashboard")
-    def get_dashboard() -> dict:
+    def get_dashboard(user_id: Optional[int] = Query(default=None)) -> dict:
         with get_session() as session:
-            return build_dashboard_payload(session, cfg)
+            return build_dashboard_payload(session, cfg, user_id=user_id)
+
+    @app.get("/api/me")
+    def get_me(request: Request) -> dict:
+        with get_session() as session:
+            uid = getattr(request.state, "user_id", None)
+            user = session.get(User, uid) if uid else ensure_default_admin(session)
+            assert user is not None
+            return _serialize_user(user)
+
+    @app.post("/api/auth/login")
+    def post_login(body: LoginRequest) -> dict:
+        with get_session() as session:
+            ensure_default_admin(session)
+            if body.api_token:
+                u = session.scalar(select(User).where(User.api_token == body.api_token.strip()))
+                if not u:
+                    raise HTTPException(status_code=401, detail="Invalid API token")
+                return {"user": _serialize_user(u), "api_token": u.api_token}
+            uname = (body.username or "").strip().lower()
+            u = session.scalar(select(User).where(User.username == uname))
+            if not u:
+                raise HTTPException(status_code=401, detail="Unknown username")
+            if u.password_hash and not verify_password(body.password, u.password_hash):
+                raise HTTPException(status_code=401, detail="Incorrect password")
+            return {"user": _serialize_user(u), "api_token": u.api_token}
+
+    @app.get("/api/users")
+    def list_users() -> List[dict]:
+        with get_session() as session:
+            ensure_default_admin(session)
+            users = session.scalars(select(User).order_by(User.id.asc())).all()
+            return [_serialize_user(u) for u in users]
+
+    @app.post("/api/users")
+    async def create_user(body: UserCreateRequest) -> dict:
+        uname = body.username.strip().lower().replace(" ", "_")
+        coords = await geocode_postal(body.home_postal)
+        with get_session() as session:
+            if session.scalar(select(User).where(User.username == uname)):
+                raise HTTPException(status_code=409, detail="Username already exists")
+            u = User(
+                username=uname,
+                display_name=body.display_name.strip(),
+                password_hash=hash_password(body.password),
+                api_token=f"argos_{secrets.token_urlsafe(24)}",
+                is_admin=body.is_admin,
+                home_postal=body.home_postal.strip() or cfg.home_postal,
+                home_lat=coords[0] if coords else cfg.home_lat,
+                home_lon=coords[1] if coords else cfg.home_lon,
+                craigslist_site=(body.craigslist_site or cfg.craigslist_site).strip().lower(),
+                facebook_city_slug=(body.facebook_city_slug or cfg.facebook_city_slug).strip().lower(),
+                telegram_chat_id=body.telegram_chat_id,
+            )
+            session.add(u)
+            session.flush()
+            return _serialize_user(u, include_token=True)
+
+    @app.patch("/api/users/{user_id}")
+    async def patch_user(user_id: int, body: UserPatchRequest, request: Request) -> dict:
+        caller_uid = getattr(request.state, "user_id", None)
+        caller_admin = bool(getattr(request.state, "is_admin", True))
+        if caller_uid is not None and not caller_admin and caller_uid != user_id:
+            raise HTTPException(status_code=403, detail="Cannot edit another user's profile")
+        updates = body.model_dump(exclude_unset=True)
+        coords = None
+        if updates.get("home_postal") and "home_lat" not in updates:
+            coords = await geocode_postal(str(updates["home_postal"]))
+        with get_session() as session:
+            u = session.get(User, user_id)
+            if not u:
+                raise HTTPException(status_code=404, detail="User not found")
+            if "password" in updates:
+                pw = str(updates.pop("password") or "")
+                u.password_hash = hash_password(pw) if pw else ""
+            for k, v in updates.items():
+                setattr(u, k, v)
+            if coords:
+                u.home_lat, u.home_lon = coords
+            session.flush()
+            return _serialize_user(u)
 
     @app.get("/api/items/{item_id}/image")
     def get_item_image(item_id: int) -> Response:
@@ -371,13 +531,16 @@ def create_app(
             }
 
     @app.get("/api/items")
-    def get_items() -> List[dict]:
+    def get_items(user_id: Optional[int] = Query(default=None)) -> List[dict]:
         with get_session() as session:
-            items = session.scalars(select(WatchItem).order_by(WatchItem.id.asc())).all()
+            stmt = select(WatchItem).order_by(WatchItem.id.asc())
+            if user_id is not None:
+                stmt = stmt.where(WatchItem.user_id == user_id)
+            items = session.scalars(stmt).all()
             return [_serialize_item(it, include_details=True) for it in items]
 
     @app.post("/api/items/induct")
-    async def api_induct_item(req: InductRequest) -> dict:
+    async def api_induct_item(req: InductRequest, request: Request) -> dict:
         override = dict(req.override_payload) if req.override_payload else None
         item_id = await induct_item(
             raw_request=req.raw_request,
@@ -386,6 +549,7 @@ def create_app(
             auto_activate=req.auto_activate,
             override_payload=override,
             fetch_image=req.fetch_image,
+            user_id=getattr(request.state, "user_id", None),
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)
@@ -400,7 +564,7 @@ def create_app(
         return payload
 
     @app.post("/api/items/induct-batch")
-    async def api_induct_batch(body: BatchInductRequest) -> dict:
+    async def api_induct_batch(body: BatchInductRequest, request: Request) -> dict:
         def _norm(val: str) -> str:
             return " ".join((val or "").strip().lower().split())
 
@@ -445,6 +609,7 @@ def create_app(
                     auto_activate=req.auto_activate,
                     override_payload=override,
                     fetch_image=req.fetch_image,
+                    user_id=getattr(request.state, "user_id", None),
                 )
                 with get_session() as session:
                     item = session.get(WatchItem, item_id)

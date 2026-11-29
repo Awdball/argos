@@ -28,3 +28,41 @@ def recommended_radius_miles(estimated_value_usd: Optional[float], settings: Set
     if estimated_value_usd < 500.0:
         return settings.radius_mid_miles
     return settings.radius_high_miles
+
+def settings_for_user(base: Settings, user: Optional[object]) -> Settings:
+    """Return a Settings copy overridden with a User's locale and Telegram target."""
+    if user is None:
+        return base
+    updates: dict = {}
+    if getattr(user, "home_postal", None):
+        updates["home_postal"] = user.home_postal
+    if getattr(user, "home_lat", None) is not None and getattr(user, "home_lon", None) is not None:
+        updates["home_lat"] = float(user.home_lat)
+        updates["home_lon"] = float(user.home_lon)
+    if getattr(user, "craigslist_site", None):
+        updates["craigslist_site"] = user.craigslist_site
+    if getattr(user, "facebook_city_slug", None):
+        updates["facebook_city_slug"] = user.facebook_city_slug
+    if getattr(user, "telegram_chat_id", None):
+        updates["telegram_chat_id"] = int(user.telegram_chat_id)
+    return base.model_copy(update=updates) if updates else base
+
+
+async def geocode_postal(postal: str) -> Optional[tuple[float, float]]:
+    """Resolve US ZIP code coordinates via Zippopotam.us without an API key."""
+    import httpx
+
+    clean = (postal or "").strip().split("-")[0]
+    if not clean.isdigit() or len(clean) != 5:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get(f"https://api.zippopotam.us/us/{clean}")
+            if resp.status_code != 200:
+                return None
+            places = resp.json().get("places") or []
+            if not places:
+                return None
+            return float(places[0]["latitude"]), float(places[0]["longitude"])
+    except Exception:
+        return None

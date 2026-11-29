@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 
 from argos.config import Settings
 from argos.db import get_session
-from argos.geo import recommended_radius_miles
+from argos.geo import recommended_radius_miles, settings_for_user
 from argos.image_fetcher import fetch_product_image
-from argos.models import Listing, PriceBenchmark, ProviderGap, WatchItem, utcnow
+from argos.models import Listing, PriceBenchmark, ProviderGap, User, WatchItem, utcnow
 from argos.providers.browser_utils import fetch_html_curl_cffi
 from argos.providers.universal_retail import extract_product_metadata
 from argos.ollama_client import chat_json
@@ -522,8 +522,17 @@ async def induct_item(
     auto_activate: bool = False,
     override_payload: Optional[Dict[str, Any]] = None,
     fetch_image: bool = True,
+    user_id: Optional[int] = None,
 ) -> int:
     """Research an item via 4 staged steps outside any DB transaction, then persist."""
+    owner_user = None
+    with get_session() as session:
+        if user_id is not None:
+            owner_user = session.get(User, user_id)
+        if owner_user is None:
+            owner_user = session.scalars(select(User).order_by(User.id.asc())).first()
+        resolved_user_id = owner_user.id if owner_user else user_id
+    eff_settings = settings_for_user(settings, owner_user)
     short_q = _clean_short_query(raw_request)
     retail_hits: List[dict] = []
     used_hits: List[dict] = []
@@ -532,15 +541,15 @@ async def induct_item(
     msrp_source_url = ""
 
     if override_payload is None:
-        val_info, val_hits = await _stage1_validate_product(raw_request, settings)
+        val_info, val_hits = await _stage1_validate_product(raw_request, eff_settings)
         canonical_name = val_info["canonical_name"]
         part_number = val_info["part_number"]
-        sector = await _stage2_classify_sector(canonical_name, val_hits, settings)
+        sector = await _stage2_classify_sector(canonical_name, val_hits, eff_settings)
         plan, retail_hits, used_hits, cl_samples, msrp_source_url = await _stage3_research_msrp_and_targets(
-            canonical_name, part_number, sector, raw_request, settings
+            canonical_name, part_number, sector, raw_request, eff_settings
         )
         trusted_candidates, forum_hits = await _stage4_discover_sector_retailers(
-            canonical_name, part_number, sector, retail_hits, settings
+            canonical_name, part_number, sector, retail_hits, eff_settings
         )
         plan["name"] = canonical_name
         plan["category"] = sector
@@ -575,6 +584,7 @@ async def induct_item(
 
     with get_session() as session:
         item = WatchItem(
+            user_id=resolved_user_id,
             name=item_name,
             raw_request=raw_request,
             category=category,
@@ -672,10 +682,12 @@ async def reinduct_item(
     fetch_image: bool = False,
 ) -> Optional[dict]:
     """Re-run the 4-stage research pipeline on an existing WatchItem without losing listing history."""
+    eff_settings = settings
     with get_session() as session:
         item = session.get(WatchItem, item_id)
         if not item:
             return None
+        eff_settings = settings_for_user(settings, item.owner)
         old_name = item.name
         raw_req = item.raw_request or item.name
         search_seed = old_name if (old_name and len(old_name) >= len(raw_req)) else raw_req
@@ -688,15 +700,15 @@ async def reinduct_item(
             and lst.state not in ("quiesced_false_positive", "quiesced_wrong_item", "ignored")
         ]
 
-    val_info, val_hits = await _stage1_validate_product(search_seed, settings)
+    val_info, val_hits = await _stage1_validate_product(search_seed, eff_settings)
     canonical_name = val_info["canonical_name"] or old_name
     part_number = val_info["part_number"]
-    sector = await _stage2_classify_sector(canonical_name, val_hits, settings)
+    sector = await _stage2_classify_sector(canonical_name, val_hits, eff_settings)
     plan, retail_hits, _, _, msrp_source_url = await _stage3_research_msrp_and_targets(
-        canonical_name, part_number, sector, search_seed, settings
+        canonical_name, part_number, sector, search_seed, eff_settings
     )
     trusted_candidates, _ = await _stage4_discover_sector_retailers(
-        canonical_name, part_number, sector, retail_hits, settings
+        canonical_name, part_number, sector, retail_hits, eff_settings
     )
     trusted_retailers = _merge_default_retailers(trusted_candidates, sector)
 

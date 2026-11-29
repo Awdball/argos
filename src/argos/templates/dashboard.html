@@ -43,6 +43,10 @@
         <button type="button" id="refresh-btn" class="btn btn-secondary">Refresh</button>
         <button type="button" id="scan-all-btn" class="btn btn-secondary">Scan All Active</button>
         <button type="button" id="reinduct-all-btn" class="btn btn-secondary">🔄 Re-research All</button>
+        <select id="filter-user" class="theme-select" aria-label="Filter by family member">
+          <option value="all">All Family</option>
+        </select>
+        <button type="button" id="account-btn" class="btn btn-secondary">👤 Account</button>
         <button type="button" id="open-add-btn" class="btn btn-primary">+ Add Watch Item</button>
       </div>
     </div>
@@ -265,6 +269,15 @@
       <button type="button" class="btn btn-ghost btn-icon" data-close-dialog aria-label="Close Hermes log">&times;</button>
     </div>
     <div id="hermes-content" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Account & Family Modal -->
+  <dialog id="account-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <div class="dialog-header">
+      <h1 id="account-dialog-title">Family Accounts &amp; Locale</h1>
+      <button type="button" class="btn btn-ghost btn-icon" data-close-dialog aria-label="Close account dialog">&times;</button>
+    </div>
+    <div id="account-content" class="dialog-body"></div>
   </dialog>
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>

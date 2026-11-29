@@ -4,6 +4,8 @@
   const state = {
     data: null,
     selectedItemId: null,
+    currentUser: null,
+    selectedUserId: window.localStorage.getItem("argos_view_user") || "all",
   };
 
   function el(tag, attrs = {}, children = []) {
@@ -398,8 +400,10 @@
     const belowTargetOnly = document.getElementById("filter-below-target")?.checked || false;
     const sortBy = document.getElementById("sort-items").value;
 
+    const uidFilter = document.getElementById("filter-user")?.value || "all";
     const rows = data.items.filter((it) => {
       if (it.status === "archived") return false;
+      if (uidFilter !== "all" && String(it.user_id || "") !== String(uidFilter)) return false;
       if (st !== "all" && it.status !== st) return false;
       if (cat !== "all" && it.category !== cat) return false;
       if (hotOnly && !it.is_hot) return false;
@@ -1206,8 +1210,21 @@
     body.replaceChildren(hero, retailerSection, shSection, cadenceSection, editForm);
   }
 
+  function renderUserSelect(data) {
+    const sel = document.getElementById("filter-user");
+    if (!sel) return;
+    const users = data.users || [];
+    const cur = state.selectedUserId || sel.value || "all";
+    sel.replaceChildren(
+      el("option", { value: "all", text: "All Family" }),
+      ...users.map((u) => el("option", { value: String(u.id), text: `${u.display_name} (${u.home_postal})` }))
+    );
+    sel.value = users.some((u) => String(u.id) === String(cur)) ? String(cur) : "all";
+  }
+
   function renderAll(data) {
     state.data = data;
+    renderUserSelect(data);
     renderSummaryAndFilters(data);
     renderWatchGrid(data);
     renderAllDealsTab(data);
@@ -1340,6 +1357,138 @@
         btn.textContent = "Scan All Active";
       }
     });
+
+    async function loadMe() {
+      try {
+        state.currentUser = await apiJson("/api/me");
+        const ab = document.getElementById("account-btn");
+        if (ab && state.currentUser) ab.textContent = `👤 ${state.currentUser.display_name}`;
+      } catch {}
+    }
+
+    function renderAccountModal() {
+      const box = document.getElementById("account-content");
+      if (!box) return;
+      const u = state.currentUser;
+      const loginForm = el("form", {
+        class: "budget-card",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            const res = await apiJson("/api/auth/login", {
+              method: "POST",
+              body: JSON.stringify({
+                username: String(fd.get("username") || "").trim(),
+                password: String(fd.get("password") || ""),
+              }),
+            });
+            window.localStorage.setItem("argos_api_key", res.api_token);
+            state.currentUser = res.user;
+            toast(`Signed in as ${res.user.display_name}`);
+            await loadMe();
+            renderAccountModal();
+            await refreshDashboard();
+          } catch (err) {
+            toast(`Sign in failed: ${err.message}`);
+          }
+        },
+      }, [
+        el("h2", { style: "margin:0 0 8px;font-size:1rem;", text: "Switch / Sign In Account" }),
+        el("div", { class: "form-grid" }, [
+          el("input", { name: "username", class: "input", placeholder: "Username (e.g. reed)", required: true }),
+          el("input", { name: "password", type: "password", class: "input", placeholder: "Password (blank if none)" }),
+          el("button", { type: "submit", class: "btn btn-primary btn-sm", text: "Sign In" }),
+        ]),
+      ]);
+
+      const localeForm = u ? el("form", {
+        class: "budget-card",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            const updated = await apiJson(`/api/users/${u.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                display_name: String(fd.get("display_name") || u.display_name).trim(),
+                home_postal: String(fd.get("home_postal") || u.home_postal).trim(),
+                craigslist_site: String(fd.get("craigslist_site") || u.craigslist_site).trim(),
+                facebook_city_slug: String(fd.get("facebook_city_slug") || u.facebook_city_slug).trim(),
+                telegram_chat_id: fd.get("telegram_chat_id") ? Number(fd.get("telegram_chat_id")) : null,
+              }),
+            });
+            state.currentUser = updated;
+            toast(`Saved locale for ${updated.display_name} (${updated.home_postal} / ${updated.craigslist_site})`);
+            await refreshDashboard();
+            renderAccountModal();
+          } catch (err) {
+            toast(`Locale save failed: ${err.message}`);
+          }
+        },
+      }, [
+        el("h2", { style: "margin:0 0 8px;font-size:1rem;", text: `My Locale (${u.display_name} · @${u.username})` }),
+        el("div", { class: "form-grid" }, [
+          el("label", { class: "field" }, [el("span", { class: "field-label", text: "Display Name" }), el("input", { name: "display_name", class: "input", value: u.display_name })]),
+          el("label", { class: "field" }, [el("span", { class: "field-label", text: "Home ZIP (auto-geocodes)" }), el("input", { name: "home_postal", class: "input", value: u.home_postal })]),
+          el("label", { class: "field" }, [el("span", { class: "field-label", text: "Craigslist Subdomain" }), el("input", { name: "craigslist_site", class: "input", value: u.craigslist_site })]),
+          el("label", { class: "field" }, [el("span", { class: "field-label", text: "Facebook City Slug" }), el("input", { name: "facebook_city_slug", class: "input", value: u.facebook_city_slug })]),
+          el("label", { class: "field" }, [el("span", { class: "field-label", text: "Telegram Chat ID (optional)" }), el("input", { name: "telegram_chat_id", type: "number", class: "input", value: u.telegram_chat_id || "" })]),
+        ]),
+        el("div", { style: "margin-top:8px;" }, [el("button", { type: "submit", class: "btn btn-primary btn-sm", text: "Save My Locale" })]),
+      ]) : null;
+
+      const addUserForm = el("form", {
+        class: "budget-card",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            const created = await apiJson("/api/users", {
+              method: "POST",
+              body: JSON.stringify({
+                username: String(fd.get("username") || "").trim(),
+                display_name: String(fd.get("display_name") || "").trim(),
+                password: String(fd.get("password") || ""),
+                home_postal: String(fd.get("home_postal") || "76227").trim(),
+                craigslist_site: String(fd.get("craigslist_site") || "dallas").trim(),
+                facebook_city_slug: String(fd.get("craigslist_site") || "dallas").trim(),
+              }),
+            });
+            toast(`Created ${created.display_name}! Token copied/shown in modal.`);
+            e.currentTarget.reset();
+            await refreshDashboard();
+            box.prepend(el("div", { class: "pill pill-good", text: `New API token for @${created.username}: ${created.api_token}` }));
+          } catch (err) {
+            toast(`Create user failed: ${err.message}`);
+          }
+        },
+      }, [
+        el("h2", { style: "margin:0 0 8px;font-size:1rem;", text: "Add Family Member" }),
+        el("div", { class: "form-grid" }, [
+          el("input", { name: "username", class: "input", placeholder: "Username (e.g. mom)", required: true }),
+          el("input", { name: "display_name", class: "input", placeholder: "Display Name", required: true }),
+          el("input", { name: "password", type: "password", class: "input", placeholder: "Password (optional)" }),
+          el("input", { name: "home_postal", class: "input", placeholder: "ZIP Code (e.g. 78701)", required: true }),
+          el("input", { name: "craigslist_site", class: "input", placeholder: "Craigslist site (e.g. austin)", required: true }),
+        ]),
+        el("div", { style: "margin-top:8px;" }, [el("button", { type: "submit", class: "btn btn-secondary btn-sm", text: "+ Create Account" })]),
+      ]);
+
+      box.replaceChildren(...[localeForm, loginForm, addUserForm].filter(Boolean));
+    }
+
+    document.getElementById("filter-user")?.addEventListener("change", (e) => {
+      state.selectedUserId = e.currentTarget.value;
+      window.localStorage.setItem("argos_view_user", state.selectedUserId);
+      if (state.data) renderWatchGrid(state.data);
+    });
+    document.getElementById("account-btn")?.addEventListener("click", async () => {
+      await loadMe();
+      renderAccountModal();
+      document.getElementById("account-dialog")?.showModal();
+    });
+    loadMe();
 
     document.getElementById("reinduct-all-btn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;

@@ -1,14 +1,17 @@
 """Database engine, session helpers, and schema initialization."""
 
+import hashlib
+import hmac
+import secrets
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from argos.config import get_settings
-from argos.models import Base
+from argos.models import Base, User, WatchItem
 
 _engine: Optional[Engine] = None
 _session_factory: Optional[sessionmaker[Session]] = None
@@ -51,17 +54,74 @@ def ensure_schema_migrations(engine: Engine) -> None:
         statements.append(
             "ALTER TABLE watch_items ADD COLUMN image_mime VARCHAR(64) NOT NULL DEFAULT ''"
         )
+    if "user_id" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN user_id INTEGER")
     if statements:
         with engine.begin() as conn:
             for stmt in statements:
                 conn.execute(text(stmt))
 
 
+def hash_password(password: str) -> str:
+    """Hash a user password using stdlib scrypt with random salt."""
+    if not password:
+        return ""
+    salt = secrets.token_hex(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return f"scrypt${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """Verify a password against stored scrypt hash."""
+    if not stored or not password or not stored.startswith("scrypt$"):
+        return False
+    try:
+        _, salt, hex_dk = stored.split("$", 2)
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+        return hmac.compare_digest(dk.hex(), hex_dk)
+    except Exception:
+        return False
+
+
+def ensure_default_admin(session: Session) -> User:
+    """Ensure a primary family/admin account exists and owns unowned watches."""
+    existing = session.scalars(select(User).order_by(User.id.asc())).first()
+    if existing:
+        unowned = session.scalars(select(WatchItem).where(WatchItem.user_id.is_(None))).all()
+        for w in unowned:
+            w.user_id = existing.id
+        return existing
+
+    settings = get_settings()
+    admin = User(
+        username="reed",
+        display_name="Reed (Default)",
+        password_hash="",
+        api_token=f"argos_{secrets.token_urlsafe(24)}",
+        is_admin=True,
+        home_postal=settings.home_postal,
+        home_lat=settings.home_lat,
+        home_lon=settings.home_lon,
+        craigslist_site=settings.craigslist_site,
+        facebook_city_slug=settings.facebook_city_slug,
+        telegram_chat_id=settings.telegram_chat_id,
+    )
+    session.add(admin)
+    session.flush()
+    unowned = session.scalars(select(WatchItem).where(WatchItem.user_id.is_(None))).all()
+    for w in unowned:
+        w.user_id = admin.id
+    session.flush()
+    return admin
+
+
 def init_db(database_url: Optional[str] = None) -> None:
-    """Ensure tables and additive column migrations exist idempotently."""
+    """Ensure tables, column migrations, and default user exist idempotently."""
     engine = configure_db(database_url) if database_url else get_engine()
     Base.metadata.create_all(engine)
     ensure_schema_migrations(engine)
+    with get_session() as session:
+        ensure_default_admin(session)
 
 
 @contextmanager
