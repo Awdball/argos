@@ -319,6 +319,7 @@ class UniversalRetailProvider(BaseProvider):
                 image_url: str = "",
                 page_html: str = "",
                 location_override: str = "",
+                is_verified: bool = True,
             ) -> Optional[RawListing]:
                 dom_local = _domain_of(raw_url)
                 if is_intermediary_domain(dom_local):
@@ -343,6 +344,7 @@ class UniversalRetailProvider(BaseProvider):
                     location_text=loc,
                     image_url=image_url,
                     market_type="retail",
+                    is_verified=is_verified,
                 )
             for idx, cand in enumerate(candidate_urls[:12]):
                 if idx > 0:
@@ -402,6 +404,7 @@ class UniversalRetailProvider(BaseProvider):
                         snip_price,
                         "new",
                         cand.get("snippet", ""),
+                        is_verified=False,
                     )
                     if listing:
                         listings_by_url[listing.url] = listing
@@ -517,6 +520,7 @@ class UniversalRetailProvider(BaseProvider):
                                 sp,
                                 "new",
                                 h.get("snippet", ""),
+                                is_verified=False,
                             )
                             if listing:
                                 listings_by_url[listing.url] = listing

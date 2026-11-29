@@ -18,6 +18,7 @@ from argos.models import (
     ApiUsageLog,
     FeedbackEvent,
     Listing,
+    PriceBenchmark,
     ProviderGap,
     ProviderRunState,
     WatchItem,
@@ -253,6 +254,11 @@ async def run_provider_for_item(
             notify, notify_reason = should_notify(
                 existing, ev.landed_cost_usd, ev, settings, now=now
             )
+            if notify and not getattr(raw, "is_verified", True):
+                notify = False
+                ev_reason = f"{ev.reason} [unverified snippet — alert suppressed]"
+            else:
+                ev_reason = ev.reason
             price_val = float(raw.price_usd) if raw.price_usd is not None else 0.0
             ship_val = float(raw.shipping_usd or 0.0)
 
@@ -270,7 +276,7 @@ async def run_provider_for_item(
                 existing.matched_bundle = ev.matched_bundle
                 existing.matched_bundle_names = ev.matched_bundle_names
                 existing.deal_score = ev.deal_score
-                existing.deal_reason = ev.reason
+                existing.deal_reason = ev_reason
                 existing.last_seen_at = now
                 if existing.state == "new" and not ev.passed:
                     existing.state = "ignored"
@@ -293,7 +299,7 @@ async def run_provider_for_item(
                     matched_bundle=ev.matched_bundle,
                     matched_bundle_names=ev.matched_bundle_names,
                     deal_score=ev.deal_score,
-                    deal_reason=ev.reason,
+                    deal_reason=ev_reason,
                     state="new" if ev.passed else "ignored",
                     first_seen_at=now,
                     last_seen_at=now,
@@ -459,6 +465,11 @@ async def ingest_external_listing(
             notify, notify_reason = should_notify(
                 existing, ev.landed_cost_usd, ev, settings, now=now
             )
+            if notify and not getattr(raw, "is_verified", True):
+                notify = False
+                ev_reason = f"{ev.reason} [unverified snippet — alert suppressed]"
+            else:
+                ev_reason = ev.reason
             price_val = float(raw.price_usd or 0.0)
             ship_val = float(raw.shipping_usd or 0.0)
             if existing:
@@ -466,7 +477,7 @@ async def ingest_external_listing(
                 existing.shipping_usd = ship_val
                 existing.landed_cost_usd = ev.landed_cost_usd
                 existing.deal_score = ev.deal_score
-                existing.deal_reason = ev.reason
+                existing.deal_reason = ev_reason
                 existing.last_seen_at = now
                 target_listing = existing
             else:
@@ -487,7 +498,7 @@ async def ingest_external_listing(
                     matched_bundle=ev.matched_bundle,
                     matched_bundle_names=ev.matched_bundle_names,
                     deal_score=ev.deal_score,
-                    deal_reason=ev.reason,
+                    deal_reason=ev_reason,
                     state="new",
                     first_seen_at=now,
                     last_seen_at=now,
@@ -600,3 +611,51 @@ class SchedulerService:
             res = await run_provider_for_item(item_id, pname, self.settings, alert_cb=self.alert_cb)
             outcomes.append(res)
         return outcomes
+
+def build_close_to_target_digest(
+    session: Session,
+    stale_days: int = 30,
+    max_gap_pct: float = 0.15,
+) -> List[dict]:
+    """Find active watches with no recent alerts whose observed street prices are within max_gap_pct of target."""
+    now = utcnow()
+    cutoff = now - timedelta(days=stale_days)
+    items = session.scalars(select(WatchItem).where(WatchItem.status == "active")).all()
+    digest: List[dict] = []
+    for item in items:
+        target = item.new_deal_target_usd or item.used_deal_target_usd
+        if not target or target <= 0:
+            continue
+        recent_alert = session.scalar(
+            select(Listing)
+            .where(
+                Listing.watch_item_id == item.id,
+                Listing.state.in_(("notified", "bought")),
+                Listing.last_seen_at >= cutoff,
+            )
+            .limit(1)
+        )
+        if recent_alert is not None:
+            continue
+        prices: List[float] = []
+        for bm in session.scalars(select(PriceBenchmark).where(PriceBenchmark.watch_item_id == item.id)).all():
+            if bm.price_usd and bm.price_usd > 0:
+                prices.append(float(bm.price_usd + (bm.shipping_usd or 0.0)))
+        for lst in session.scalars(select(Listing).where(Listing.watch_item_id == item.id)).all():
+            if lst.landed_cost_usd and lst.landed_cost_usd > 0:
+                prices.append(float(lst.landed_cost_usd))
+        if not prices:
+            continue
+        best = min(prices)
+        if target < best <= target * (1.0 + max_gap_pct):
+            gap_pct = round(((best - target) / target) * 100.0, 1)
+            digest.append(
+                {
+                    "watch_item_id": item.id,
+                    "name": item.name,
+                    "target_usd": round(target, 2),
+                    "best_observed_usd": round(best, 2),
+                    "gap_pct": gap_pct,
+                }
+            )
+    return digest

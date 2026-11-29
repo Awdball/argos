@@ -597,3 +597,80 @@ def _to_float(val: Any) -> Optional[float]:
         return round(float(val), 2)
     except (TypeError, ValueError):
         return None
+
+async def reinduct_item(
+    item_id: int,
+    settings: Settings,
+    fetch_image: bool = False,
+) -> Optional[dict]:
+    """Re-run the 4-stage research pipeline on an existing WatchItem without losing listing history."""
+    with get_session() as session:
+        item = session.get(WatchItem, item_id)
+        if not item:
+            return None
+        raw_req = item.raw_request or item.name
+        old_name = item.name
+
+    val_info, val_hits = await _stage1_validate_product(raw_req, settings)
+    canonical_name = val_info["canonical_name"] or old_name
+    part_number = val_info["part_number"]
+    sector = await _stage2_classify_sector(canonical_name, val_hits, settings)
+    plan, retail_hits, _, _, msrp_source_url = await _stage3_research_msrp_and_targets(
+        canonical_name, part_number, sector, raw_req, settings
+    )
+    trusted_candidates, _ = await _stage4_discover_sector_retailers(
+        canonical_name, part_number, sector, retail_hits, settings
+    )
+    trusted_retailers = _merge_default_retailers(trusted_candidates, sector)
+
+    retail_baseline = _to_float(plan.get("retail_baseline_usd"))
+    new_target = _to_float(plan.get("new_deal_target_usd"))
+    used_target = _to_float(plan.get("used_deal_target_usd"))
+    item_queries = [str(q) for q in (plan.get("search_queries") or [_clean_short_query(canonical_name)])][:5]
+    summary = str(plan.get("induction_summary") or "")
+    if msrp_source_url and msrp_source_url not in summary:
+        summary = f"{summary.strip()} (MSRP ref: {msrp_source_url})".strip()
+
+    with get_session() as session:
+        item = session.get(WatchItem, item_id)
+        if not item:
+            return None
+        item.name = canonical_name[:255]
+        item.category = sector[:100]
+        item.search_queries = item_queries
+        item.required_tokens = plan.get("required_tokens") or item.required_tokens
+        item.negative_keywords = [str(k) for k in (plan.get("negative_keywords") or item.negative_keywords or [])]
+        if retail_baseline is not None:
+            item.retail_baseline_usd = retail_baseline
+        if new_target is not None:
+            item.new_deal_target_usd = new_target
+        if used_target is not None:
+            item.used_deal_target_usd = used_target
+        item.trusted_retailers = trusted_retailers
+        if plan.get("deal_likelihood"):
+            item.deal_likelihood = str(plan["deal_likelihood"])
+        if summary:
+            item.induction_summary = summary
+        item.updated_at = utcnow()
+        if retail_baseline and msrp_source_url:
+            session.add(
+                PriceBenchmark(
+                    watch_item_id=item.id,
+                    source="msrp_induction",
+                    market_type="new",
+                    price_usd=retail_baseline,
+                    shipping_usd=0.0,
+                    url=msrp_source_url,
+                    title=item.name,
+                )
+            )
+        session.flush()
+        return {
+            "id": item.id,
+            "name": item.name,
+            "category": item.category,
+            "retail_baseline_usd": item.retail_baseline_usd,
+            "new_deal_target_usd": item.new_deal_target_usd,
+            "used_deal_target_usd": item.used_deal_target_usd,
+            "trusted_retailers_count": len(item.trusted_retailers or []),
+        }

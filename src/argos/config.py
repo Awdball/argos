@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     facebook_storage_state_path: str = ""
 
     port: int = 8080
+    argos_api_key: str = ""
     enable_telegram: bool = True
     enable_scheduler: bool = True
     scheduler_tick_seconds: int = 60

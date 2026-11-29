@@ -71,10 +71,26 @@
   }
 
   async function apiJson(url, options = {}) {
-    const resp = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    const storedKey = window.localStorage.getItem("argos_api_key") || "";
+    const authHeaders = storedKey ? { Authorization: `Bearer ${storedKey}` } : {};
+    let resp = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...authHeaders, ...(options.headers || {}) },
       ...options,
     });
+    if (resp.status === 401) {
+      const entered = window.prompt("Argos API Key required for changes:", storedKey);
+      if (entered) {
+        window.localStorage.setItem("argos_api_key", entered.trim());
+        resp = await fetch(url, {
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${entered.trim()}`,
+            ...(options.headers || {}),
+          },
+          ...options,
+        });
+      }
+    }
     if (!resp.ok) {
       let detail = `HTTP ${resp.status}`;
       try {
@@ -565,7 +581,7 @@
               text: "Inspect & Retailers",
               onClick: () => openDetailModal(item.id),
             }),
-            scanBtn,
+            scanBtn, reinductBtn,
           ]),
         ]),
       ]);
@@ -862,6 +878,28 @@
         } finally {
           btn.disabled = false;
           btn.textContent = "Scan All Providers Now";
+        }
+      },
+    });
+
+    const reinductBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "🔄 Re-research",
+      onClick: async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Researching...";
+        try {
+          const res = await apiJson(`/api/items/${item.id}/reinduct`, { method: "POST" });
+          toast(`Refreshed #${item.id}: ${res.category}, baseline ${fmtUsd(res.retail_baseline_usd)}`);
+          await refreshDashboard();
+          renderDetailBody(item.id);
+        } catch (err) {
+          toast(`Re-research failed: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "🔄 Re-research";
         }
       },
     });

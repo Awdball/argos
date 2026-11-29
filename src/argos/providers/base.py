@@ -41,6 +41,7 @@ class RawListing:
     distance_miles: Optional[float] = None
     image_url: str = ""
     market_type: str = "secondhand"
+    is_verified: bool = True
 
 
 @dataclass

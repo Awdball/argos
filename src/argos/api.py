@@ -2,12 +2,13 @@
 
 import json
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -18,7 +19,7 @@ from argos.companion import build_dashboard_payload, build_hermes_status_payload
 from argos.config import Settings, get_settings
 from argos.db import check_db_health, get_session, init_db
 from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
-from argos.inductor import induct_item
+from argos.inductor import induct_item, reinduct_item
 from argos.models import (
     ApiUsageLog,
     HermesActivity,
@@ -34,6 +35,7 @@ from argos.providers.registry import list_providers, load_all_providers
 from argos.scheduler import (
     SchedulerService,
     apply_listing_feedback,
+    build_close_to_target_digest,
     ingest_external_listing,
     run_item_scan_now,
 )
@@ -234,6 +236,21 @@ def create_app(
                 await bot.stop()
 
     app = FastAPI(title="Argos Deal Intelligence", version=__version__, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def api_key_guard(request: Request, call_next):
+        if (
+            cfg.argos_api_key
+            and request.method in ("POST", "PATCH", "PUT", "DELETE")
+            and request.url.path.startswith("/api/")
+        ):
+            auth = request.headers.get("authorization") or ""
+            bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            header_key = (request.headers.get("x-api-key") or "").strip()
+            candidate = bearer or header_key
+            if not candidate or not secrets.compare_digest(candidate, cfg.argos_api_key):
+                return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+        return await call_next(request)
     app.state.settings = cfg
     app.state.bot = bot
     app.state.scheduler = scheduler
@@ -495,6 +512,21 @@ def create_app(
                 raise HTTPException(status_code=404, detail="Watch item not found")
             session.delete(item)
             return {"deleted": item_id}
+
+    @app.post("/api/items/{item_id}/reinduct")
+    async def api_reinduct_item(item_id: int) -> dict:
+        res = await reinduct_item(item_id, cfg)
+        if not res:
+            raise HTTPException(status_code=404, detail="Watch item not found")
+        with get_session() as session:
+            item = session.get(WatchItem, item_id)
+            assert item is not None
+            return _serialize_item(item, include_details=True)
+
+    @app.get("/api/digest")
+    def get_digest() -> dict:
+        with get_session() as session:
+            return {"close_to_target": build_close_to_target_digest(session)}
 
     @app.post("/api/items/{item_id}/check")
     async def check_item(item_id: int) -> dict:

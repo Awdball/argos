@@ -10,6 +10,7 @@ from argos.config import Settings
 from argos.models import Listing, WatchItem, utcnow
 from argos.ollama_client import chat_json
 from argos.providers.base import RawListing
+from argos.providers.link_resolver import domain_of
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,29 @@ def evaluate_listing(
 
     price = float(raw.price_usd)
     shipping = float(raw.shipping_usd or 0.0)
+    promo_note = ""
+    raw_dom = domain_of(raw.url)
+    if raw_dom:
+        for tr in item.trusted_retailers or []:
+            if not isinstance(tr, dict):
+                continue
+            tr_dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+            if tr_dom and (raw_dom == tr_dom or raw_dom.endswith(f".{tr_dom}")):
+                raw_pct = tr.get("promo_pct")
+                code = str(tr.get("coupon_code") or "").strip()
+                if raw_pct:
+                    try:
+                        pct = float(raw_pct)
+                        if pct > 1.0:
+                            pct = pct / 100.0
+                        if 0.0 < pct < 0.75:
+                            price = round(price * (1.0 - pct), 2)
+                            promo_note = f"promo {code or 'code'} -{int(round(pct * 100))}%"
+                    except (TypeError, ValueError):
+                        pass
+                elif code:
+                    promo_note = f"coupon: {code}"
+                break
     landed = round(price + shipping, 2)
 
     if price <= 1.0 or int(round(price)) in _PLACEHOLDER_PRICES:
@@ -156,6 +180,8 @@ def evaluate_listing(
         reason_parts.append(f"${landed:.0f} landed")
     if matched_bundle:
         reason_parts.append(f"includes {' + '.join(matched_bundle_names)}")
+    if promo_note:
+        reason_parts.append(promo_note)
     if raw.distance_miles is not None:
         reason_parts.append(f"{raw.distance_miles:.1f} mi away")
 

@@ -18,10 +18,10 @@ from telegram.ext import (
 
 from argos.config import Settings
 from argos.db import get_session
-from argos.inductor import induct_item
+from argos.inductor import induct_item, reinduct_item
 from argos.models import ApiUsageLog, Listing, ProviderGap, WatchItem
 from argos.providers.registry import get_provider, list_providers
-from argos.scheduler import apply_listing_feedback, effective_interval_minutes, run_item_scan_now
+from argos.scheduler import apply_listing_feedback, build_close_to_target_digest, effective_interval_minutes, run_item_scan_now
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +212,8 @@ class ArgosTelegramBot:
         self.app.add_handler(CommandHandler("gaps", self.cmd_gaps))
         self.app.add_handler(CommandHandler("providers", self.cmd_providers))
         self.app.add_handler(CommandHandler("status", self.cmd_providers))
+        self.app.add_handler(CommandHandler("reinduct", self.cmd_reinduct))
+        self.app.add_handler(CommandHandler("digest", self.cmd_digest))
         self.app.add_handler(CallbackQueryHandler(self.handle_callback))
         self.app.add_error_handler(self._on_error)
 
@@ -524,6 +526,42 @@ class ArgosTelegramBot:
                     f"{html.escape(g.reason[:100])}"
                 )
         await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def cmd_reinduct(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update) or not update.message:
+            return
+        if not context.args or not context.args[0].isdigit():
+            await _reply_safe(update.message, "Usage: /reinduct <watch_id>")
+            return
+        item_id = int(context.args[0])
+        await _reply_safe(update.message, f"🔄 Re-researching Watch #{item_id}...")
+        res = await reinduct_item(item_id, self.settings)
+        if not res:
+            await _reply_safe(update.message, f"Watch #{item_id} not found.")
+            return
+        await _reply_safe(
+            update.message,
+            f"✅ Refreshed #{item_id} ({res['name']}) [{res['category']}]\n"
+            f"Baseline: ${res.get('retail_baseline_usd') or 0:.0f} | "
+            f"New target: ${res.get('new_deal_target_usd') or 0:.0f} | "
+            f"Retailers: {res.get('trusted_retailers_count', 0)}",
+        )
+
+    async def cmd_digest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update) or not update.message:
+            return
+        with get_session() as session:
+            rows = build_close_to_target_digest(session)
+        if not rows:
+            await _reply_safe(update.message, "No stale watches within 15% of target right now.")
+            return
+        lines = ["📊 Close-to-Target Watches (30d+ quiet):"]
+        for r in rows[:10]:
+            lines.append(
+                f"• #{r['watch_item_id']} {r['name']}: best ${r['best_observed_usd']:.0f} "
+                f"vs target ${r['target_usd']:.0f} (+{r['gap_pct']}%)"
+            )
+        await _reply_safe(update.message, "\n".join(lines))
 
     async def cmd_providers(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._authorized(update) or not update.message:
