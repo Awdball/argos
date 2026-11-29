@@ -530,8 +530,21 @@ class ArgosTelegramBot:
     async def cmd_reinduct(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_authorized(update) or not update.message:
             return
+        if context.args and context.args[0].lower() == "all":
+            with get_session() as session:
+                ids = [r.id for r in session.scalars(select(WatchItem).where(WatchItem.status == "active").order_by(WatchItem.id.asc())).all()]
+            if not ids:
+                await _reply_safe(update.message, "No active watches to re-research.")
+                return
+            await _reply_safe(update.message, f"🔄 Re-researching {len(ids)} active watches...")
+            ok = 0
+            for iid in ids:
+                if await reinduct_item(iid, self.settings):
+                    ok += 1
+            await _reply_safe(update.message, f"✅ Refreshed {ok}/{len(ids)} active watches.")
+            return
         if not context.args or not context.args[0].isdigit():
-            await _reply_safe(update.message, "Usage: /reinduct <watch_id>")
+            await _reply_safe(update.message, "Usage: /reinduct <watch_id> or /reinduct all")
             return
         item_id = int(context.args[0])
         await _reply_safe(update.message, f"🔄 Re-researching Watch #{item_id}...")

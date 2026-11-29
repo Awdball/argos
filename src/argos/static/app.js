@@ -593,11 +593,13 @@
   function renderQuiesceButtons(listingId) {
     const actions = [
       ["price", "💸 Not Good Enough"],
-      ["distance", "📍 Too Far"],
-      ["timing", "⏳ Bad Timing"],
+      ["expired", "⌛ Out of Stock"],
+      ["false_positive", "🚩 False Positive"],
       ["wrong", "🚫 Wrong Item"],
       ["scrape_issue", "🛠️ Scrape Issue"],
-      ["bought", "✅ Bought / Archive"],
+      ["distance", "📍 Too Far"],
+      ["timing", "⏳ Bad Timing"],
+      ["bought", "✅ Purchased"],
     ];
     return el(
       "div",
@@ -989,90 +991,53 @@
         el("td", { dataset: { label: "Status" } }, [el("span", { class: `pill ${cls}`, text: r.status_label })]),
         el("td", { dataset: { label: "Notes" }, text: r.notes || r.title || "" }),
         el("td", { dataset: { label: "Feedback" } }, [
-          el("div", { class: "quiesce-row" }, [
+          el("div", { style: "display:flex;flex-direction:column;gap:6px;" }, [
             r.listing_id
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-secondary btn-sm",
-                  text: "🛠️ Scrape Issue",
-                  onClick: async () => {
-                    const input = window.prompt(
-                      `Describe scrape issue for ${r.name} (e.g. 'Scraped ${fmtUsd(r.price_usd)}, actual price higher'):`,
-                      ""
-                    );
-                    if (input === null) return;
-                    try {
-                      const res = await apiJson(`/api/listings/${r.listing_id}/feedback`, {
-                        method: "POST",
-                        body: JSON.stringify({ action: "scrape_issue", notes: input.trim() }),
-                      });
-                      toast(`Scrape issue logged for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`);
-                      await refreshDashboard();
-                      renderDetailBody(item.id);
-                    } catch (err) {
-                      toast(`Feedback error: ${err.message}`);
-                    }
-                  },
-                })
-              : el("button", {
-                  type: "button",
-                  class: "btn btn-secondary btn-sm",
-                  text: "🛠️ Report Issue",
-                  onClick: async () => {
-                    const input = window.prompt(`Describe retailer/scrape issue for ${r.domain}:`, "");
-                    if (input === null) return;
-                    try {
-                      const res = await apiJson(`/api/items/${item.id}/retailer-feedback`, {
-                        method: "POST",
-                        body: JSON.stringify({ domain: r.domain, action: "scrape_issue", notes: input.trim() }),
-                      });
-                      toast(`Logged issue for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`);
-                      await refreshDashboard();
-                      renderDetailBody(item.id);
-                    } catch (err) {
-                      toast(`Feedback error: ${err.message}`);
-                    }
-                  },
-                }),
-            r.listing_id
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-secondary btn-sm",
-                  text: "🚫 Wrong Item",
-                  onClick: async () => {
-                    try {
-                      await apiJson(`/api/listings/${r.listing_id}/feedback`, {
-                        method: "POST",
-                        body: JSON.stringify({ action: "wrong" }),
-                      });
-                      toast(`Suppressed listing at ${r.name}`);
-                      await refreshDashboard();
-                      renderDetailBody(item.id);
-                    } catch (err) {
-                      toast(`Feedback error: ${err.message}`);
-                    }
-                  },
-                })
+              ? renderQuiesceButtons(r.listing_id)
               : null,
-            el("button", {
-              type: "button",
-              class: "btn btn-ghost btn-sm",
-              text: "✕ Drop Retailer",
-              onClick: async () => {
-                if (!window.confirm(`Remove ${r.domain} from ${item.name} retailers?`)) return;
-                try {
-                  await apiJson(`/api/items/${item.id}/retailer-feedback`, {
-                    method: "POST",
-                    body: JSON.stringify({ domain: r.domain, action: "remove" }),
-                  });
-                  toast(`Removed ${r.domain}`);
-                  await refreshDashboard();
-                  renderDetailBody(item.id);
-                } catch (err) {
-                  toast(`Remove failed: ${err.message}`);
-                }
-              },
-            }),
+            el("div", { class: "quiesce-row" }, [
+              !r.listing_id
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-secondary btn-sm",
+                    text: "🛠️ Report Issue",
+                    onClick: async () => {
+                      const input = window.prompt(`Describe retailer/scrape issue for ${r.domain}:`, "");
+                      if (input === null) return;
+                      try {
+                        const res = await apiJson(`/api/items/${item.id}/retailer-feedback`, {
+                          method: "POST",
+                          body: JSON.stringify({ domain: r.domain, action: "scrape_issue", notes: input.trim() }),
+                        });
+                        toast(`Logged issue for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`);
+                        await refreshDashboard();
+                        renderDetailBody(item.id);
+                      } catch (err) {
+                        toast(`Feedback error: ${err.message}`);
+                      }
+                    },
+                  })
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-ghost btn-sm",
+                text: "✕ Drop Retailer",
+                onClick: async () => {
+                  if (!window.confirm(`Remove ${r.domain} from ${item.name} retailers?`)) return;
+                  try {
+                    await apiJson(`/api/items/${item.id}/retailer-feedback`, {
+                      method: "POST",
+                      body: JSON.stringify({ domain: r.domain, action: "remove" }),
+                    });
+                    toast(`Removed ${r.domain}`);
+                    await refreshDashboard();
+                    renderDetailBody(item.id);
+                  } catch (err) {
+                    toast(`Remove failed: ${err.message}`);
+                  }
+                },
+              }),
+            ]),
           ]),
         ]),
       ]);
@@ -1353,6 +1318,37 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Scan All Active";
+      }
+    });
+
+    document.getElementById("reinduct-all-btn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const active = (state.data?.items || []).filter((i) => i.status === "active");
+      if (!active.length) {
+        toast("No active items to re-research.");
+        return;
+      }
+      if (!window.confirm(`Re-research and rebaseline ${active.length} active watch(es) using the 4-stage pipeline?`)) {
+        return;
+      }
+      btn.disabled = true;
+      let done = 0;
+      let failed = 0;
+      try {
+        for (const it of active) {
+          btn.textContent = `Re-researching ${done + 1}/${active.length}...`;
+          try {
+            await apiJson(`/api/items/${it.id}/reinduct`, { method: "POST" });
+            done += 1;
+          } catch {
+            failed += 1;
+          }
+        }
+        await refreshDashboard();
+        toast(`Re-researched ${done}/${active.length} watches${failed ? ` (${failed} failed)` : ""}.`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 Re-research All";
       }
     });
   }

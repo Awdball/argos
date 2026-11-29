@@ -555,6 +555,30 @@ def create_app(
             session.delete(item)
             return {"deleted": item_id}
 
+    @app.post("/api/items/reinduct-all")
+    async def api_reinduct_all(status: str = Query(default="active")) -> dict:
+        with get_session() as session:
+            stmt = select(WatchItem).order_by(WatchItem.id.asc())
+            if status != "all":
+                stmt = stmt.where(WatchItem.status == status)
+            item_ids = [r.id for r in session.scalars(stmt).all()]
+
+        refreshed: List[dict] = []
+        errors: List[dict] = []
+        for iid in item_ids:
+            try:
+                res = await reinduct_item(iid, cfg)
+                if res:
+                    refreshed.append(res)
+            except Exception as exc:
+                errors.append({"id": iid, "error": str(exc)})
+        return {
+            "refreshed_count": len(refreshed),
+            "error_count": len(errors),
+            "items": refreshed,
+            "errors": errors,
+        }
+
     @app.post("/api/items/{item_id}/reinduct")
     async def api_reinduct_item(item_id: int) -> dict:
         res = await reinduct_item(item_id, cfg)
