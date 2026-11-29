@@ -1,5 +1,6 @@
 """FastAPI REST API and dashboard routes for Argos."""
 
+import asyncio
 import json
 import logging
 import secrets
@@ -565,7 +566,9 @@ def create_app(
 
         refreshed: List[dict] = []
         errors: List[dict] = []
-        for iid in item_ids:
+        for idx, iid in enumerate(item_ids):
+            if idx > 0:
+                await asyncio.sleep(1.5)
             try:
                 res = await reinduct_item(iid, cfg)
                 if res:

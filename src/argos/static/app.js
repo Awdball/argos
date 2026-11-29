@@ -1355,8 +1355,10 @@
       let done = 0;
       let failed = 0;
       try {
-        for (const it of active) {
-          btn.textContent = `Re-researching ${done + 1}/${active.length}...`;
+        for (let idx = 0; idx < active.length; idx += 1) {
+          if (idx > 0) await new Promise((r) => setTimeout(r, 1500));
+          const it = active[idx];
+          btn.textContent = `Re-researching ${idx + 1}/${active.length}...`;
           try {
             await apiJson(`/api/items/${it.id}/reinduct`, { method: "POST" });
             done += 1;

@@ -14,7 +14,9 @@ from argos.config import Settings
 from argos.db import get_session
 from argos.geo import recommended_radius_miles
 from argos.image_fetcher import fetch_product_image
-from argos.models import PriceBenchmark, ProviderGap, WatchItem, utcnow
+from argos.models import Listing, PriceBenchmark, ProviderGap, WatchItem, utcnow
+from argos.providers.browser_utils import fetch_html_curl_cffi
+from argos.providers.universal_retail import extract_product_metadata
 from argos.ollama_client import chat_json
 from argos.providers.craigslist import parse_craigslist_html
 from argos.providers.link_resolver import is_intermediary_domain
@@ -280,7 +282,12 @@ async def _stage1_validate_product(
 ) -> tuple[dict[str, Any], List[dict]]:
     """Stage 1: Verify spelling, exact manufacturer, and canonical model/part number."""
     short_q = _clean_short_query(raw_request)
+    pn_match = re.search(r"\b([A-Z0-9]{2,}-[A-Z0-9-]{2,}|\d{4,6})\b", raw_request, re.I)
+    part_hint = pn_match.group(1) if pn_match else ""
     hits = await search_web(short_q, settings, max_results=5)
+    if not hits and part_hint:
+        hits = await search_web(part_hint, settings, max_results=5)
+
     sys_prompt = (
         "You validate product names and part numbers against live search results. "
         "Reply ONLY with JSON: "
@@ -289,21 +296,30 @@ async def _stage1_validate_product(
         "Fix typos if search results clearly identify the exact product."
     )
     user_prompt = f"User Input: {raw_request}\n\nSearch Evidence:\n{hits[:5]}"
-    res = await chat_json(sys_prompt, user_prompt, settings, timeout_seconds=30)
+    res = await chat_json(
+        sys_prompt,
+        user_prompt,
+        settings,
+        timeout_seconds=max(45, settings.ollama_timeout_seconds),
+    )
     if res and res.get("canonical_name"):
         return {
             "canonical_name": str(res["canonical_name"]).strip()[:140],
             "brand": str(res.get("brand") or "").strip(),
-            "part_number": str(res.get("part_number") or "").strip(),
+            "part_number": str(res.get("part_number") or part_hint).strip(),
             "corrected_spelling": bool(res.get("corrected_spelling", False)),
             "confidence": str(res.get("confidence") or "medium"),
         }, hits
 
-    pn_match = re.search(r"\b([A-Z0-9]{2,}-[A-Z0-9-]{2,}|\d{4,6})\b", raw_request, re.I)
+    canon_fallback = raw_request.strip()[:140]
+    if hits and hits[0].get("title"):
+        top_title = str(hits[0]["title"]).split(" - ")[0].split("|")[0].strip()
+        if top_title and len(top_title) >= 8:
+            canon_fallback = top_title[:140]
     return {
-        "canonical_name": raw_request.strip()[:140],
+        "canonical_name": canon_fallback,
         "brand": "",
-        "part_number": pn_match.group(1) if pn_match else "",
+        "part_number": part_hint,
         "corrected_spelling": False,
         "confidence": "medium",
     }, hits
@@ -324,11 +340,52 @@ async def _stage2_classify_sector(
         sys_prompt,
         f"Product: {canonical_name}\nContext: {snippets}",
         settings,
-        timeout_seconds=20,
+        timeout_seconds=max(45, settings.ollama_timeout_seconds),
     )
     if res and res.get("sector"):
         return str(res["sector"]).strip().lower()[:100]
     return _fallback_sector(canonical_name)
+
+
+async def _probe_retail_urls_for_prices(
+    hits: List[dict], part_number: str = "", limit: int = 3
+) -> tuple[List[float], str]:
+    """Fetch top non-intermediary retail pages when snippets lack dollar prices."""
+    prices: List[float] = []
+    src_url = ""
+    part_low = part_number.lower().strip()
+    probed = 0
+    for h in hits:
+        url = h.get("url") or ""
+        if not url or is_intermediary_domain(url):
+            continue
+        dom = urlparse(url).netloc.lower().removeprefix("www.")
+        if any(dom.endswith(c) for c in _COVERED_DOMAINS):
+            continue
+        probed += 1
+        if probed > limit:
+            break
+        try:
+            html_body = ""
+            cffi = await fetch_html_curl_cffi(url, timeout=8.0)
+            if cffi and cffi[0] == 200:
+                html_body = cffi[1]
+            else:
+                async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                    resp = await client.get(url)
+                    if resp.status_code == 200:
+                        html_body = resp.text
+            if html_body:
+                meta = extract_product_metadata(html_body)
+                if meta and meta.get("price"):
+                    title_low = (meta.get("title") or "").lower()
+                    if not part_low or part_low in title_low or part_low in url.lower():
+                        prices.append(float(meta["price"]))
+                        if not src_url:
+                            src_url = url
+        except Exception:
+            continue
+    return prices, src_url
 
 
 async def _stage3_research_msrp_and_targets(
@@ -343,10 +400,18 @@ async def _stage3_research_msrp_and_targets(
     if part_number and part_number.lower() not in canonical_name.lower():
         msrp_q = f"{canonical_name} {part_number}"
     retail_hits = await search_web(f"{msrp_q} MSRP OR retail price", settings, max_results=6)
+    if not retail_hits and part_number:
+        retail_hits = await search_web(f"{part_number} price", settings, max_results=6)
     used_hits = await search_web(f"{msrp_q} used sold price ebay", settings, max_results=6)
     cl_samples = await _probe_craigslist_sample(_clean_short_query(msrp_q), settings, radius_miles=50)
 
     filtered_prices, msrp_source_url = _filter_msrp_outliers(retail_hits, canonical_name, part_number)
+    if len(filtered_prices) < 2 and retail_hits:
+        live_page_prices, live_url = await _probe_retail_urls_for_prices(retail_hits, part_number=part_number)
+        if live_page_prices:
+            filtered_prices.extend(live_page_prices)
+            if not msrp_source_url:
+                msrp_source_url = live_url
 
     sys_prompt = (
         "You are Argos, an expert deal-pricing analyst. Given a validated product, its sector, "
@@ -375,6 +440,7 @@ async def _stage3_research_msrp_and_targets(
         f"Local Craigslist Sample (50 mi around {settings.home_postal}):\n{cl_samples[:6]}"
     )
     plan = await chat_json(sys_prompt, user_prompt, settings)
+    llm_succeeded = bool(plan)
     if not plan:
         plan = _fallback_research_plan(canonical_name, retail_hits, used_hits, cl_samples)
         if filtered_prices:
@@ -385,6 +451,8 @@ async def _stage3_research_msrp_and_targets(
                 plan["used_deal_target_usd"] = round(baseline * 0.60, 2)
     plan.setdefault("name", canonical_name)
     plan.setdefault("category", sector)
+    plan["_has_real_evidence"] = bool(llm_succeeded or filtered_prices)
+    plan["_filtered_prices"] = filtered_prices
     resolved_msrp_url = str(plan.get("msrp_source_url") or msrp_source_url or "").strip()
     return plan, retail_hits, used_hits, cl_samples, resolved_msrp_url
 
@@ -411,7 +479,7 @@ async def _stage4_discover_sector_retailers(
         sys_prompt,
         f"Product: {canonical_name} | Sector: {sector}\nForum Hits:\n{forum_hits[:5]}\nRetail Hits:\n{retail_hits[:5]}",
         settings,
-        timeout_seconds=30,
+        timeout_seconds=max(45, settings.ollama_timeout_seconds),
     )
     candidates = (res or {}).get("trusted_retailers") or []
     if not isinstance(candidates, list):
@@ -608,24 +676,42 @@ async def reinduct_item(
         item = session.get(WatchItem, item_id)
         if not item:
             return None
-        raw_req = item.raw_request or item.name
         old_name = item.name
+        raw_req = item.raw_request or item.name
+        search_seed = old_name if (old_name and len(old_name) >= len(raw_req)) else raw_req
+        live_retail_prices = [
+            float(lst.landed_cost_usd)
+            for lst in item.listings
+            if lst.landed_cost_usd
+            and lst.landed_cost_usd > 5.0
+            and lst.condition == "new"
+            and lst.state not in ("quiesced_false_positive", "quiesced_wrong_item", "ignored")
+        ]
 
-    val_info, val_hits = await _stage1_validate_product(raw_req, settings)
+    val_info, val_hits = await _stage1_validate_product(search_seed, settings)
     canonical_name = val_info["canonical_name"] or old_name
     part_number = val_info["part_number"]
     sector = await _stage2_classify_sector(canonical_name, val_hits, settings)
     plan, retail_hits, _, _, msrp_source_url = await _stage3_research_msrp_and_targets(
-        canonical_name, part_number, sector, raw_req, settings
+        canonical_name, part_number, sector, search_seed, settings
     )
     trusted_candidates, _ = await _stage4_discover_sector_retailers(
         canonical_name, part_number, sector, retail_hits, settings
     )
     trusted_retailers = _merge_default_retailers(trusted_candidates, sector)
 
+    has_real_evidence = bool(plan.get("_has_real_evidence"))
+    filtered_prices = plan.get("_filtered_prices") or []
     retail_baseline = _to_float(plan.get("retail_baseline_usd"))
     new_target = _to_float(plan.get("new_deal_target_usd"))
     used_target = _to_float(plan.get("used_deal_target_usd"))
+
+    min_live_retail = min(live_retail_prices) if live_retail_prices else None
+    if min_live_retail and retail_baseline is not None and not filtered_prices:
+        if retail_baseline < min_live_retail * 0.85:
+            retail_baseline = round(min_live_retail, 2)
+            new_target = round(retail_baseline * 0.88, 2)
+
     item_queries = [str(q) for q in (plan.get("search_queries") or [_clean_short_query(canonical_name)])][:5]
     summary = str(plan.get("induction_summary") or "")
     if msrp_source_url and msrp_source_url not in summary:
@@ -635,18 +721,40 @@ async def reinduct_item(
         item = session.get(WatchItem, item_id)
         if not item:
             return None
+        if not has_real_evidence and item.retail_baseline_usd:
+            # Never overwrite an existing baseline with blank/fallback $300 garbage
+            if min_live_retail and min_live_retail > item.retail_baseline_usd:
+                item.retail_baseline_usd = round(min_live_retail, 2)
+                item.updated_at = utcnow()
+            session.flush()
+            return {
+                "id": item.id,
+                "name": item.name,
+                "category": item.category,
+                "retail_baseline_usd": item.retail_baseline_usd,
+                "new_deal_target_usd": item.new_deal_target_usd,
+                "used_deal_target_usd": item.used_deal_target_usd,
+                "trusted_retailers_count": len(item.trusted_retailers or []),
+                "skipped": True,
+                "reason": "insufficient_live_evidence",
+            }
+
         item.name = canonical_name[:255]
         item.category = sector[:100]
-        item.search_queries = item_queries
-        item.required_tokens = plan.get("required_tokens") or item.required_tokens
-        item.negative_keywords = [str(k) for k in (plan.get("negative_keywords") or item.negative_keywords or [])]
+        if item_queries:
+            item.search_queries = item_queries
+        if plan.get("required_tokens"):
+            item.required_tokens = plan["required_tokens"]
+        if plan.get("negative_keywords"):
+            item.negative_keywords = [str(k) for k in plan["negative_keywords"]]
         if retail_baseline is not None:
             item.retail_baseline_usd = retail_baseline
         if new_target is not None:
             item.new_deal_target_usd = new_target
         if used_target is not None:
             item.used_deal_target_usd = used_target
-        item.trusted_retailers = trusted_retailers
+        if trusted_retailers:
+            item.trusted_retailers = trusted_retailers
         if plan.get("deal_likelihood"):
             item.deal_likelihood = str(plan["deal_likelihood"])
         if summary:

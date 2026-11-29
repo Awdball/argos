@@ -47,22 +47,42 @@ async def chat_json(
     timeout_seconds: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Send a JSON-oriented chat completion request to Ollama and return parsed dict."""
-    url = f"{settings.ollama_base_url.rstrip('/')}/chat/completions"
+    base = settings.ollama_base_url.rstrip("/")
     timeout = float(timeout_seconds or settings.ollama_timeout_seconds)
-    payload = {
-        "model": settings.ollama_model,
-        "temperature": 0.2,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
+    use_native_ollama = base.endswith("/v1")
+    if use_native_ollama:
+        url = f"{base[:-3]}/api/chat"
+        payload = {
+            "model": settings.ollama_model,
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0.2},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+    else:
+        url = f"{base}/chat/completions"
+        payload = {
+            "model": settings.ollama_model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
-        content = data["choices"][0]["message"]["content"]
+        content = (
+            data.get("message", {}).get("content", "")
+            if use_native_ollama
+            else data["choices"][0]["message"]["content"]
+        )
         return extract_json_object(content)
     except Exception as exc:
         logger.warning("Ollama chat_json failed (%s): %s", settings.ollama_model, exc)
