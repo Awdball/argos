@@ -184,15 +184,40 @@ async def vet_deal_with_ai(
         '{"is_match": true|false, "note": "concise 1-sentence reason"}. '
         "Reject accessories-only, manuals, wrong vehicle/model variants, or obvious bait listings."
     )
+    is_steep_outlier = bool(
+        item.retail_baseline_usd
+        and item.retail_baseline_usd > 0
+        and eval_res.landed_cost_usd <= float(item.retail_baseline_usd) * 0.45
+    )
+    outlier_warning = (
+        f"\nWARNING: Landed price (${eval_res.landed_cost_usd:.2f}) is >55% below MSRP "
+        f"(${item.retail_baseline_usd:.2f}). Reject unless clearly the complete main product."
+        if is_steep_outlier
+        else ""
+    )
     user_prompt = (
         f"Wanted Item: {item.name} ({item.raw_request})\n"
         f"Negative keywords: {item.negative_keywords}\n"
         f"Candidate Title: {raw.title}\n"
         f"Source: {raw.provider} | Condition: {raw.condition} | Landed: ${eval_res.landed_cost_usd:.2f}\n"
         f"Description: {(raw.description or '')[:350]}"
+        f"{outlier_warning}"
     )
     res = await chat_json(sys_prompt, user_prompt, settings, timeout_seconds=15)
     if not res:
+        if is_steep_outlier:
+            return EvaluationResult(
+                False,
+                eval_res.landed_cost_usd,
+                eval_res.deal_score,
+                (
+                    f"unverified_steep_discount:${eval_res.landed_cost_usd:.2f}"
+                    f"_vs_${float(item.retail_baseline_usd):.2f}_msrp"
+                ),
+                matched_bundle=eval_res.matched_bundle,
+                matched_bundle_names=eval_res.matched_bundle_names,
+                effective_target_usd=eval_res.effective_target_usd,
+            )
         return eval_res
     if res.get("is_match") is False:
         note = str(res.get("note") or "ai_rejected_mismatch")[:200]

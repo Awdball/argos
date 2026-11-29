@@ -206,6 +206,247 @@ def _fallback_research_plan(
     }
 
 
+_ACCESSORY_OUTLIER_TERMS = ("gasket", "rebuild kit", "seal kit", "bracket only", "harness only", "manual")
+
+
+def _filter_msrp_outliers(
+    hits: List[dict],
+    canonical_name: str,
+    part_number: str = "",
+) -> tuple[List[float], str]:
+    """Extract retail prices excluding intermediary domains, accessory sub-parts, and low outliers."""
+    canon_lower = canonical_name.lower()
+    part_lower = part_number.lower().strip()
+    candidates: List[tuple[float, str]] = []
+
+    for h in hits:
+        url = h.get("url") or ""
+        if is_intermediary_domain(url):
+            continue
+        blob = f"{h.get('title', '')} {h.get('snippet', '')}"
+        blob_lower = blob.lower()
+        if any(term in blob_lower and term not in canon_lower for term in _ACCESSORY_OUTLIER_TERMS):
+            continue
+        if part_lower and len(part_lower) >= 4 and part_lower not in blob_lower and part_lower not in url.lower():
+            continue
+        for p in _extract_prices_from_text(blob):
+            candidates.append((p, url))
+
+    if not candidates:
+        # Relax part-number constraint if nothing matched strictly
+        for h in hits:
+            url = h.get("url") or ""
+            if is_intermediary_domain(url):
+                continue
+            blob = f"{h.get('title', '')} {h.get('snippet', '')}"
+            for p in _extract_prices_from_text(blob):
+                candidates.append((p, url))
+
+    if not candidates:
+        return [], ""
+
+    prices = [p for p, _ in candidates]
+    if len(prices) >= 3:
+        med = statistics.median(prices)
+        filtered = [(p, u) for p, u in candidates if p >= med * 0.35]
+        if filtered:
+            candidates = filtered
+
+    best_url = candidates[0][1]
+    return [p for p, _ in candidates], best_url
+
+
+def _fallback_sector(text: str) -> str:
+    low = (text or "").lower()
+    if any(k in low for k in ("carburetor", "holley", "msd", "aeromotive", "wilwood", "efi", "camshaft", "exhaust", "mustang", "sbf", "distributor")):
+        return "automotive_performance"
+    if any(k in low for k in ("brake", "alternator", "starter", "oem", "spark plug", "oil filter")):
+        return "automotive_oem"
+    if any(k in low for k in ("drill", "milwaukee", "dewalt", "makita", "saw", "wrench", "impact", "compressor")):
+        return "tools"
+    if any(k in low for k in ("ups", "battery backup", "generator", "thermostat", "faucet", "water heater")):
+        return "home_improvement"
+    if any(k in low for k in ("tent", "sleeping bag", "cooler", "yeti", "backpack", "camp", "kayak", "grill")):
+        return "outdoor_camping"
+    if any(k in low for k in ("instant pot", "espresso", "mixer", "blender", "air fryer", "cookware")):
+        return "kitchen"
+    if any(k in low for k in ("gpu", "laptop", "monitor", "ssd", "router", "camera", "tv")):
+        return "electronics"
+    return "general"
+
+
+async def _stage1_validate_product(
+    raw_request: str, settings: Settings
+) -> tuple[dict[str, Any], List[dict]]:
+    """Stage 1: Verify spelling, exact manufacturer, and canonical model/part number."""
+    short_q = _clean_short_query(raw_request)
+    hits = await search_web(short_q, settings, max_results=5)
+    sys_prompt = (
+        "You validate product names and part numbers against live search results. "
+        "Reply ONLY with JSON: "
+        '{"canonical_name": "...", "brand": "...", "part_number": "...", '
+        '"corrected_spelling": true|false, "confidence": "high|medium|low"}. '
+        "Fix typos if search results clearly identify the exact product."
+    )
+    user_prompt = f"User Input: {raw_request}\n\nSearch Evidence:\n{hits[:5]}"
+    res = await chat_json(sys_prompt, user_prompt, settings, timeout_seconds=30)
+    if res and res.get("canonical_name"):
+        return {
+            "canonical_name": str(res["canonical_name"]).strip()[:140],
+            "brand": str(res.get("brand") or "").strip(),
+            "part_number": str(res.get("part_number") or "").strip(),
+            "corrected_spelling": bool(res.get("corrected_spelling", False)),
+            "confidence": str(res.get("confidence") or "medium"),
+        }, hits
+
+    pn_match = re.search(r"\b([A-Z0-9]{2,}-[A-Z0-9-]{2,}|\d{4,6})\b", raw_request, re.I)
+    return {
+        "canonical_name": raw_request.strip()[:140],
+        "brand": "",
+        "part_number": pn_match.group(1) if pn_match else "",
+        "corrected_spelling": False,
+        "confidence": "medium",
+    }, hits
+
+
+async def _stage2_classify_sector(
+    canonical_name: str, validation_hits: List[dict], settings: Settings
+) -> str:
+    """Stage 2: Classify the validated product into a clean industry/sector tag."""
+    sys_prompt = (
+        "Classify this validated product into ONE sector tag from: "
+        "automotive_performance, automotive_oem, tools, home_improvement, "
+        "outdoor_camping, kitchen, electronics, general. "
+        'Reply ONLY with JSON: {"sector": "<tag>"}.'
+    )
+    snippets = [{"title": h.get("title", ""), "snippet": (h.get("snippet") or "")[:160]} for h in validation_hits[:3]]
+    res = await chat_json(
+        sys_prompt,
+        f"Product: {canonical_name}\nContext: {snippets}",
+        settings,
+        timeout_seconds=20,
+    )
+    if res and res.get("sector"):
+        return str(res["sector"]).strip().lower()[:100]
+    return _fallback_sector(canonical_name)
+
+
+async def _stage3_research_msrp_and_targets(
+    canonical_name: str,
+    part_number: str,
+    sector: str,
+    raw_request: str,
+    settings: Settings,
+) -> tuple[dict[str, Any], List[dict], List[dict], List[dict], str]:
+    """Stage 3: Establish authoritative MSRP/street baseline and deal targets."""
+    msrp_q = canonical_name
+    if part_number and part_number.lower() not in canonical_name.lower():
+        msrp_q = f"{canonical_name} {part_number}"
+    retail_hits = await search_web(f"{msrp_q} MSRP OR retail price", settings, max_results=6)
+    used_hits = await search_web(f"{msrp_q} used sold price ebay", settings, max_results=6)
+    cl_samples = await _probe_craigslist_sample(_clean_short_query(msrp_q), settings, radius_miles=50)
+
+    filtered_prices, msrp_source_url = _filter_msrp_outliers(retail_hits, canonical_name, part_number)
+
+    sys_prompt = (
+        "You are Argos, an expert deal-pricing analyst. Given a validated product, its sector, "
+        "and filtered MSRP/retail & secondary-market evidence, return ONLY a JSON object with keys:\n"
+        '{\n'
+        '  "search_queries": ["2 to 4 concise marketplace search strings"],\n'
+        '  "required_tokens": ["1 to 3 minimal lowercase tokens/synonyms like \'302|sbf\' that MUST appear"],\n'
+        '  "negative_keywords": ["wrong fitment/knockoffs/accessories/junk"],\n'
+        '  "bundle_components": [{"name": "...", "tokens": ["..."], "used_value_usd": 100, "new_value_usd": 180}],\n'
+        '  "retail_baseline_usd": 450.0,\n'
+        '  "msrp_source_url": "https://...",\n'
+        '  "new_deal_target_usd": 380.0,\n'
+        '  "used_deal_target_usd": 250.0,\n'
+        '  "deal_likelihood": "1-2 sentences on supply & odds of hitting target new vs secondary",\n'
+        '  "induction_summary": "concise 2-sentence buyer brief"\n'
+        '}\n'
+        "Ignore outlier prices from gaskets, hardware kits, or accessories. "
+        "Populate bundle_components ONLY if the user mentioned optional kit/bundle add-ons."
+    )
+    user_prompt = (
+        f"Validated Product: {canonical_name} (Part#: {part_number or 'N/A'})\n"
+        f"Sector: {sector} | Original Request: {raw_request}\n"
+        f"Filtered Retail Prices Observed: {filtered_prices}\n\n"
+        f"MSRP / Retail Snippets:\n{retail_hits[:6]}\n\n"
+        f"Used/Sold Snippets:\n{used_hits[:5]}\n\n"
+        f"Local Craigslist Sample (50 mi around {settings.home_postal}):\n{cl_samples[:6]}"
+    )
+    plan = await chat_json(sys_prompt, user_prompt, settings)
+    if not plan:
+        plan = _fallback_research_plan(canonical_name, retail_hits, used_hits, cl_samples)
+        if filtered_prices:
+            baseline = round(statistics.median(filtered_prices), 2)
+            plan["retail_baseline_usd"] = baseline
+            plan["new_deal_target_usd"] = round(baseline * 0.85, 2)
+            if not used_hits and not cl_samples:
+                plan["used_deal_target_usd"] = round(baseline * 0.60, 2)
+    plan.setdefault("name", canonical_name)
+    plan.setdefault("category", sector)
+    resolved_msrp_url = str(plan.get("msrp_source_url") or msrp_source_url or "").strip()
+    return plan, retail_hits, used_hits, cl_samples, resolved_msrp_url
+
+
+async def _stage4_discover_sector_retailers(
+    canonical_name: str,
+    part_number: str,
+    sector: str,
+    retail_hits: List[dict],
+    settings: Settings,
+) -> tuple[List[Dict[str, Any]], List[dict]]:
+    """Stage 4: Research community-recommended retailers and verify they carry the product."""
+    forum_hits = await search_web(
+        f"{canonical_name} best place to buy reddit OR forum", settings, max_results=5
+    )
+    sys_prompt = (
+        "Given community/forum discussions and retail hits for a validated product and sector, "
+        "return ONLY JSON: "
+        '{"trusted_retailers": [{"name": "...", "domain": "example.com", "notes": "...", "uncommon": true|false}]}. '
+        "Only include retailers that actually stock this product/sector in positive contexts. "
+        "Never include price trackers, coupon sites, Craigslist, eBay, or Facebook."
+    )
+    res = await chat_json(
+        sys_prompt,
+        f"Product: {canonical_name} | Sector: {sector}\nForum Hits:\n{forum_hits[:5]}\nRetail Hits:\n{retail_hits[:5]}",
+        settings,
+        timeout_seconds=30,
+    )
+    candidates = (res or {}).get("trusted_retailers") or []
+    if not isinstance(candidates, list):
+        candidates = []
+
+    retail_domains = {
+        urlparse(h.get("url", "")).netloc.lower().removeprefix("www.")
+        for h in retail_hits
+        if h.get("url")
+    }
+    probe_term = part_number or _clean_short_query(canonical_name)
+    verified: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for tr in candidates:
+        if not isinstance(tr, dict):
+            continue
+        dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+        if not dom or dom in seen or is_intermediary_domain(dom):
+            continue
+        if any(dom.endswith(c) for c in _COVERED_DOMAINS):
+            continue
+        seen.add(dom)
+        # Verify the retailer actually carries this product/brand
+        if dom not in retail_domains and len(verified) < 6:
+            probe = await search_web(f"site:{dom} {probe_term}", settings, max_results=2)
+            if not probe:
+                continue
+        verified.append({**tr, "domain": dom})
+        if len(verified) >= 8:
+            break
+
+    return verified, forum_hits
+
+
 async def induct_item(
     raw_request: str,
     settings: Settings,
@@ -214,53 +455,32 @@ async def induct_item(
     override_payload: Optional[Dict[str, Any]] = None,
     fetch_image: bool = True,
 ) -> int:
-    """Research an item outside any DB transaction, then persist and return its ID."""
+    """Research an item via 4 staged steps outside any DB transaction, then persist."""
     short_q = _clean_short_query(raw_request)
     retail_hits: List[dict] = []
     used_hits: List[dict] = []
     forum_hits: List[dict] = []
     cl_samples: List[dict] = []
+    msrp_source_url = ""
 
     if override_payload is None:
-        retail_hits = await search_web(f"{short_q} price buy online", settings, max_results=6)
-        used_hits = await search_web(f"{short_q} used sold price ebay", settings, max_results=6)
-        forum_hits = await search_web(
-            f"{short_q} best place to buy reddit OR forum", settings, max_results=5
+        val_info, val_hits = await _stage1_validate_product(raw_request, settings)
+        canonical_name = val_info["canonical_name"]
+        part_number = val_info["part_number"]
+        sector = await _stage2_classify_sector(canonical_name, val_hits, settings)
+        plan, retail_hits, used_hits, cl_samples, msrp_source_url = await _stage3_research_msrp_and_targets(
+            canonical_name, part_number, sector, raw_request, settings
         )
-        cl_samples = await _probe_craigslist_sample(short_q, settings, radius_miles=50)
-
-        sys_prompt = (
-            "You are Argos, an expert universal deal-research analyst (automotive, tools, electronics, "
-            "outdoor gear, home goods). Given live web and local Craigslist search evidence, return ONLY a "
-            "valid JSON object with these exact keys:\n"
-            '{\n'
-            '  "name": "concise clean item name",\n'
-            '  "category": "short domain tag e.g. automotive|tools|electronics|outdoor|home|general",\n'
-            '  "search_queries": ["2 to 4 concise marketplace search strings"],\n'
-            '  "required_tokens": ["1 to 2 minimal lowercase tokens/synonyms like \'302|sbf\' that MUST appear; avoid overly strict multi-word chains"],\n'
-            '  "negative_keywords": ["words that identify wrong fitment/knockoffs/junk e.g. 351w, sbc, chevy, 4160"],\n'
-            '  "bundle_components": [{"name": "...", "tokens": ["..."], "used_value_usd": 100, "new_value_usd": 180}],\n'
-            '  "retail_baseline_usd": 450.0,\n'
-            '  "new_deal_target_usd": 380.0,\n'
-            '  "used_deal_target_usd": 250.0,\n'
-            '  "deal_likelihood": "1-2 sentences on supply & odds of hitting target new vs secondary",\n'
-            '  "trusted_retailers": [{"name": "Summit Racing", "domain": "summitracing.com", "notes": "...", "uncommon": false}],\n'
-            '  "induction_summary": "concise 2-sentence buyer brief"\n'
-            '}\n'
-            "Mark uncommon=true for niche/forum-recommended retailers (not big-box/Amazon/eBay). "
-            "Only include trusted_retailers that actually carry this specific product type based on the search evidence; do not include general hardware stores for specialty parts unless evidence shows they stock them. "
-            "Populate bundle_components ONLY if the user mentioned optional kit/bundle add-ons."
+        trusted_candidates, forum_hits = await _stage4_discover_sector_retailers(
+            canonical_name, part_number, sector, retail_hits, settings
         )
-        user_prompt = (
-            f"User Request: {raw_request}\n\n"
-            f"Retail Search Snippets:\n{retail_hits[:5]}\n\n"
-            f"Used/Sold Search Snippets:\n{used_hits[:5]}\n\n"
-            f"Forum/Reddit Retailer Recommendations:\n{forum_hits[:5]}\n\n"
-            f"Local Craigslist Sample (50 mi around {settings.home_postal}):\n{cl_samples[:6]}"
-        )
-        plan = await chat_json(sys_prompt, user_prompt, settings)
-        if not plan:
-            plan = _fallback_research_plan(raw_request, retail_hits, used_hits, cl_samples)
+        plan["name"] = canonical_name
+        plan["category"] = sector
+        plan["trusted_retailers"] = trusted_candidates
+        if msrp_source_url and msrp_source_url not in str(plan.get("induction_summary") or ""):
+            plan["induction_summary"] = (
+                f"{plan.get('induction_summary', '').strip()} (MSRP ref: {msrp_source_url})"
+            ).strip()
     else:
         plan = dict(override_payload)
 
@@ -338,6 +558,19 @@ async def induct_item(
                         title=str(cl.get("title", ""))[:250],
                     )
                 )
+
+        if retail_baseline and msrp_source_url:
+            session.add(
+                PriceBenchmark(
+                    watch_item_id=item.id,
+                    source="msrp_induction",
+                    market_type="new",
+                    price_usd=retail_baseline,
+                    shipping_usd=0.0,
+                    url=msrp_source_url,
+                    title=item_name,
+                )
+            )
 
         # Record any uncommon forum/Reddit-recommended retailers without dedicated scrapers.
         for tr in trusted_retailers:

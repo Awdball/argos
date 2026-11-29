@@ -1,0 +1,125 @@
+"""Tests for 4-stage induction pipeline and strict steep-discount AI vetting."""
+
+import pytest
+
+from argos.config import Settings
+from argos.db import get_session, init_db
+from argos.inductor import _filter_msrp_outliers, induct_item
+from argos.models import PriceBenchmark, WatchItem
+from argos.providers.base import RawListing
+from argos.scoring import EvaluationResult, vet_deal_with_ai
+
+
+def test_filter_msrp_outliers_drops_accessories_and_low_prices():
+    hits = [
+        {"title": "Holley 4150 Rebuild Gasket Kit", "url": "https://www.summitracing.com/parts/kit", "snippet": "$29.95"},
+        {"title": "Holley 0-4779S 750 CFM Double Pumper", "url": "https://www.holley.com/products/0-4779S", "snippet": "MSRP $775.04"},
+        {"title": "Holley 0-4779S Carburetor", "url": "https://www.summitracing.com/parts/hly-0-4779s", "snippet": "$719.95"},
+        {"title": "PriceHistory Holley 0-4779S", "url": "https://pricehistory.app/p/4779s", "snippet": "$199.99"},
+    ]
+    prices, src_url = _filter_msrp_outliers(hits, "Holley 0-4779S 750 CFM Carburetor", "0-4779S")
+    assert prices == [775.04, 719.95]
+    assert src_url == "https://www.holley.com/products/0-4779S"
+
+
+@pytest.mark.asyncio
+async def test_staged_induction_validates_sector_msrp_and_probes_retailers(tmp_path, monkeypatch):
+    db_url = f"sqlite:///{tmp_path / 'staged.db'}"
+    init_db(db_url)
+    settings = Settings(database_url=db_url, enable_telegram=False)
+
+    async def fake_search_web(query, s, max_results=6):
+        q = query.lower()
+        if "site:acehardware.com" in q:
+            return []  # Ace Hardware does NOT carry Aeromotive 13304 -> should be dropped!
+        if "site:summitracing.com" in q:
+            return [{"title": "Aeromotive 13304", "url": "https://www.summitracing.com/parts/aei-13304", "snippet": "$281.64"}]
+        if "msrp" in q:
+            return [
+                {"title": "Aeromotive 13304 X1 Fuel Pressure Regulator", "url": "https://aeromotiveinc.com/13304", "snippet": "MSRP $281.64"},
+                {"title": "Aeromotive 13304 Rebuild Kit", "url": "https://www.summitracing.com/parts/kit", "snippet": "$34.95"},
+            ]
+        return [{"title": "Aeromotive 13304 Fuel Pressure Regulator", "url": "https://www.summitracing.com/parts/aei-13304", "snippet": "$281.64"}]
+
+    async def fake_cl_probe(*args, **kwargs):
+        return []
+
+    async def fake_chat_json(sys_p, user_p, s, timeout_seconds=90):
+        if "validate product names" in sys_p.lower():
+            return {
+                "canonical_name": "Aeromotive 13304 X1 Fuel Pressure Regulator",
+                "brand": "Aeromotive",
+                "part_number": "13304",
+                "corrected_spelling": True,
+                "confidence": "high",
+            }
+        if "sector tag" in sys_p.lower():
+            return {"sector": "automotive_performance"}
+        if "deal-pricing analyst" in sys_p.lower():
+            return {
+                "search_queries": ["Aeromotive 13304"],
+                "required_tokens": ["aeromotive", "13304"],
+                "negative_keywords": ["rebuild kit"],
+                "bundle_components": [],
+                "retail_baseline_usd": 281.64,
+                "msrp_source_url": "https://aeromotiveinc.com/13304",
+                "new_deal_target_usd": 250.0,
+                "used_deal_target_usd": 175.0,
+                "deal_likelihood": "Moderate",
+                "induction_summary": "Aeromotive 13304 X1 regulator.",
+            }
+        if "community/forum" in sys_p.lower():
+            return {
+                "trusted_retailers": [
+                    {"name": "Ace Hardware", "domain": "acehardware.com", "notes": "Hardware", "uncommon": False},
+                    {"name": "Summit Racing", "domain": "summitracing.com", "notes": "Carries 13304", "uncommon": False},
+                ]
+            }
+        return None
+
+    monkeypatch.setattr("argos.inductor.search_web", fake_search_web)
+    monkeypatch.setattr("argos.inductor._probe_craigslist_sample", fake_cl_probe)
+    monkeypatch.setattr("argos.inductor.chat_json", fake_chat_json)
+
+    item_id = await induct_item("Aeromotve 13304 regulater", settings, fetch_image=False)
+    with get_session() as session:
+        item = session.get(WatchItem, item_id)
+        assert item is not None
+        assert item.name == "Aeromotive 13304 X1 Fuel Pressure Regulator"
+        assert item.category == "automotive_performance"
+        assert item.retail_baseline_usd == 281.64
+        domains = [r["domain"] for r in item.trusted_retailers]
+        assert "summitracing.com" in domains
+        assert "acehardware.com" not in domains
+        bm = session.query(PriceBenchmark).filter_by(watch_item_id=item_id, source="msrp_induction").first()
+        assert bm is not None
+        assert bm.url == "https://aeromotiveinc.com/13304"
+
+
+@pytest.mark.asyncio
+async def test_vet_deal_blocks_unverified_steep_discount_on_timeout(monkeypatch):
+    async def fake_chat_none(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("argos.scoring.chat_json", fake_chat_none)
+    settings = Settings(database_url="sqlite:///:memory:", enable_telegram=False)
+    item = WatchItem(
+        id=1,
+        name="CyberPower 1500VA Battery Backup",
+        raw_request="CyberPower 1500VA",
+        retail_baseline_usd=274.0,
+        new_deal_target_usd=180.0,
+    )
+
+    # $25 vs $274 MSRP (>55% off) must NOT fail open when Ollama times out
+    steep_raw = RawListing("homedepot", "1", "https://homedepot.com/p/1", "CyberPower 1500VA", price_usd=25.0)
+    steep_eval = EvaluationResult(True, 25.0, 95.0, "$25")
+    res_steep = await vet_deal_with_ai(steep_raw, item, steep_eval, settings)
+    assert res_steep.passed is False
+    assert "unverified_steep_discount" in res_steep.reason
+
+    # Normal discount ($160 vs $274 MSRP) still fails open on timeout
+    norm_raw = RawListing("homedepot", "2", "https://homedepot.com/p/2", "CyberPower 1500VA", price_usd=160.0)
+    norm_eval = EvaluationResult(True, 160.0, 65.0, "$160")
+    res_norm = await vet_deal_with_ai(norm_raw, item, norm_eval, settings)
+    assert res_norm.passed is True
