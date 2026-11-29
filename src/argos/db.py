@@ -56,6 +56,8 @@ def ensure_schema_migrations(engine: Engine) -> None:
         )
     if "user_id" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN user_id INTEGER")
+    if engine.dialect.name == "postgresql" and "users" in inspector.get_table_names():
+        statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
     if statements:
         with engine.begin() as conn:
             for stmt in statements:

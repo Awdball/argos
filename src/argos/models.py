@@ -5,6 +5,7 @@ from typing import Any, List, Optional
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -44,7 +45,7 @@ class User(Base):
     home_lon: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     craigslist_site: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
     facebook_city_slug: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
-    telegram_chat_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
