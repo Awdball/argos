@@ -613,7 +613,21 @@
             let notes = "";
             if (act === "scrape_issue") {
               const input = window.prompt(
-                "Describe the scrape issue (e.g. 'Listed $25, actually $274 on Home Depot'):",
+                "Describe the scrape issue (e.g. 'Listed $529.99, actually $1,000+ on site'):",
+                ""
+              );
+              if (input === null) return;
+              notes = input.trim();
+            } else if (act === "wrong") {
+              const input = window.prompt(
+                "Optional: keyword/phrase to exclude in future scans (e.g. 'radiator only', 'automatic'), or leave blank:",
+                ""
+              );
+              if (input === null) return;
+              notes = input.trim();
+            } else if (act === "bought") {
+              const input = window.prompt(
+                "Archive watch as Purchased! Optional: enter price paid, leave blank to use listing price, or type 'prefer not to share':",
                 ""
               );
               if (input === null) return;
@@ -624,10 +638,14 @@
                 method: "POST",
                 body: JSON.stringify({ action: act, notes }),
               });
-              if (act === "scrape_issue" && res.provider_gap_domain) {
+              if (res.provider_gap_domain) {
                 toast(
-                  `Scrape issue logged for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`
+                  `Logged gap for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`
                 );
+              } else if (res.added_negative_keywords?.length) {
+                toast(`Excluded "${res.added_negative_keywords.join(", ")}" from future scans`);
+              } else if (res.new_radius_miles) {
+                toast(`Tightened search radius to ${res.new_radius_miles} mi`);
               } else {
                 toast(`Listing #${listingId} -> ${res.state}`);
               }

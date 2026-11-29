@@ -99,14 +99,18 @@ def apply_listing_feedback(
 
     gap_id = None
     gap_domain = None
+    added_negatives: List[str] = []
+    new_radius_miles: Optional[int] = None
+    recorded_notes = notes.strip()
+
     if action_clean in ("scrape_issue", "bad_scrape", "scrape_bug", "wrong_price"):
         gap_dom = domain_of(listing.url) or listing.provider
         gap_reason = (
             f"User reported scrape issue via {listing.provider} "
             f"(scraped ${listing.landed_cost_usd:.2f} at {listing.url[:100]})"
         )
-        if notes.strip():
-            gap_reason = f"{gap_reason} — {notes.strip()}"
+        if recorded_notes:
+            gap_reason = f"{gap_reason} — {recorded_notes}"
         gap = upsert_provider_gap(
             session,
             domain=gap_dom,
@@ -120,12 +124,103 @@ def apply_listing_feedback(
         gap_id = gap.id
         gap_domain = gap.domain
 
+    elif new_state == "quiesced_wrong_item" and item is not None and recorded_notes:
+        existing_negs = [str(k).lower() for k in (item.negative_keywords or [])]
+        updated_negs = list(item.negative_keywords or [])
+        for part in recorded_notes.split(","):
+            tok = part.strip().lower()
+            if tok and tok not in existing_negs:
+                existing_negs.append(tok)
+                updated_negs.append(tok)
+                added_negatives.append(tok)
+        if added_negatives:
+            item.negative_keywords = updated_negs
+            item.updated_at = now
+
+    elif new_state == "quiesced_expired" and listing.provider not in ("craigslist", "facebook_browser", "reddit_classifieds"):
+        gap_dom = domain_of(listing.url) or listing.provider
+        session.flush()
+        oos_count = sum(
+            1
+            for row in session.scalars(
+                select(Listing).where(
+                    Listing.provider == listing.provider,
+                    Listing.state == "quiesced_expired",
+                )
+            ).all()
+            if (domain_of(row.url) or row.provider) == gap_dom
+        )
+        if oos_count >= 2:
+            gap = upsert_provider_gap(
+                session,
+                domain=gap_dom,
+                retailer_name=listing.location_text or gap_dom,
+                recommended_by=f"user_oos_report:{listing.provider}",
+                reason=f"Scraper repeatedly surfaced out-of-stock/expired listings ({oos_count}x)",
+                sample_item=item.name if item else listing.title,
+                reopen=True,
+            )
+            session.flush()
+            gap_id = gap.id
+            gap_domain = gap.domain
+
+    elif new_state == "quiesced_distance" and item is not None and listing.distance_miles is not None:
+        if listing.distance_miles < item.radius_miles:
+            item.radius_miles = max(10, int(listing.distance_miles) - 5)
+            item.updated_at = now
+            new_radius_miles = item.radius_miles
+
+    elif new_state == "quiesced_price" and item is not None:
+        is_secondhand = listing.condition in ("used", "open_box") or listing.provider in (
+            "craigslist",
+            "ebay",
+            "facebook_browser",
+            "reddit_classifieds",
+        )
+        target = item.used_deal_target_usd if is_secondhand else item.new_deal_target_usd
+        if target and listing.landed_cost_usd <= target:
+            hint = f"[target_calibration_hint: rejected ${listing.landed_cost_usd:.2f} <= target ${target:.2f}]"
+            recorded_notes = f"{recorded_notes} {hint}".strip()
+
+    elif new_state == "bought" and item is not None:
+        low_notes = recorded_notes.lower()
+        if low_notes not in ("prefer not to share", "private", "skip", "no"):
+            paid_val: Optional[float] = None
+            if recorded_notes:
+                cleaned = recorded_notes.replace("$", "").replace(",", "").strip()
+                try:
+                    v = float(cleaned)
+                    if v > 0:
+                        paid_val = round(v, 2)
+                except ValueError:
+                    paid_val = None
+            if paid_val is None and listing.landed_cost_usd and listing.landed_cost_usd > 0:
+                paid_val = round(float(listing.landed_cost_usd), 2)
+            if paid_val is not None:
+                is_secondhand = listing.condition in ("used", "open_box") or listing.provider in (
+                    "craigslist",
+                    "ebay",
+                    "facebook_browser",
+                    "reddit_classifieds",
+                )
+                session.add(
+                    PriceBenchmark(
+                        watch_item_id=listing.watch_item_id,
+                        source="user_purchased",
+                        market_type="used" if is_secondhand else "new",
+                        price_usd=paid_val,
+                        shipping_usd=0.0,
+                        url=listing.url,
+                        title=listing.title,
+                    )
+                )
+
     session.add(
         FeedbackEvent(
             listing_id=listing.id,
             watch_item_id=listing.watch_item_id,
             action=action_clean,
-            notes=notes[:500],
+            notes=recorded_notes[:500],
         )
     )
     session.flush()
@@ -137,6 +232,8 @@ def apply_listing_feedback(
         "watch_status": item.status if item else None,
         "provider_gap_id": gap_id,
         "provider_gap_domain": gap_domain,
+        "added_negative_keywords": added_negatives,
+        "new_radius_miles": new_radius_miles,
     }
 
 
