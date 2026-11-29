@@ -692,3 +692,7 @@ dialog::backdrop {
   border: 1px dashed var(--border);
   border-radius: 10px;
 }
+
+.btn-danger { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+.btn-danger:hover { background: rgba(239, 68, 68, 0.24); }
+@media (max-width: 700px) { .quiesce-row .btn { min-height: 36px; } }

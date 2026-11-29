@@ -19,7 +19,7 @@ from argos.companion import build_dashboard_payload, build_hermes_status_payload
 from argos.config import Settings, get_settings
 from argos.db import check_db_health, get_session, init_db
 from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
-from argos.inductor import induct_item, reinduct_item
+from argos.inductor import induct_item, reinduct_item, upsert_provider_gap
 from argos.models import (
     ApiUsageLog,
     HermesActivity,
@@ -110,6 +110,12 @@ class ProviderGapPatchRequest(BaseModel):
 
 class FeedbackRequest(BaseModel):
     action: str
+    notes: str = ""
+
+
+class RetailerFeedbackRequest(BaseModel):
+    domain: str = Field(..., min_length=2)
+    action: str = Field(..., min_length=2)  # "remove" | "scrape_issue"
     notes: str = ""
 
 
@@ -503,6 +509,42 @@ def create_app(
                 "price_usd": bench.price_usd,
                 "url": bench.url,
             }
+
+    @app.post("/api/items/{item_id}/retailer-feedback")
+    def post_retailer_feedback(item_id: int, body: RetailerFeedbackRequest) -> dict:
+        clean_dom = body.domain.strip().lower().removeprefix("www.")
+        act = body.action.strip().lower()
+        if act not in ("remove", "scrape_issue"):
+            raise HTTPException(status_code=400, detail="action must be 'remove' or 'scrape_issue'")
+        with get_session() as session:
+            item = session.get(WatchItem, item_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="Watch item not found")
+            if act == "remove":
+                kept = [
+                    tr
+                    for tr in (item.trusted_retailers or [])
+                    if not (
+                        isinstance(tr, dict)
+                        and str(tr.get("domain") or "").strip().lower().removeprefix("www.") == clean_dom
+                    )
+                ]
+                item.trusted_retailers = kept
+                item.updated_at = utcnow()
+                session.flush()
+                return {"status": "removed", "domain": clean_dom, "trusted_retailers_count": len(kept)}
+            reason = body.notes.strip() or f"User reported retailer/scrape issue on {clean_dom}"
+            gap = upsert_provider_gap(
+                session=session,
+                domain=clean_dom,
+                retailer_name=clean_dom,
+                recommended_by="user_retailer_feedback",
+                reason=reason,
+                sample_item=item.name,
+                reopen=True,
+            )
+            session.flush()
+            return {"status": "logged", "provider_gap_id": gap.id, "provider_gap_domain": gap.domain}
 
     @app.delete("/api/items/{item_id}")
     def delete_item(item_id: int) -> dict:

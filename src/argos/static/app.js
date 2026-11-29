@@ -581,7 +581,7 @@
               text: "Inspect & Retailers",
               onClick: () => openDetailModal(item.id),
             }),
-            scanBtn, reinductBtn,
+            scanBtn, reinductBtn, deleteWatchBtn,
           ]),
         ]),
       ]);
@@ -904,6 +904,29 @@
       },
     });
 
+    const deleteWatchBtn = el("button", {
+      type: "button",
+      class: "btn btn-danger btn-sm",
+      text: "🗑️ Remove Watch",
+      onClick: async (e) => {
+        if (!window.confirm(`Remove Watch #${item.id} (${item.name})? This deletes its watch and listing history.`)) {
+          return;
+        }
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          await apiJson(`/api/items/${item.id}`, { method: "DELETE" });
+          toast(`Removed Watch #${item.id}`);
+          document.getElementById("detail-dialog")?.close();
+          state.selectedItemId = null;
+          await refreshDashboard();
+        } catch (err) {
+          toast(`Remove failed: ${err.message}`);
+          btn.disabled = false;
+        }
+      },
+    });
+
     const hero = el("div", { class: "detail-hero" }, [
       el("div", { class: "detail-photo-box" }, [
         el("img", { src: item.image_endpoint, alt: item.name, width: 480, height: 320 }),
@@ -965,6 +988,93 @@
         }),
         el("td", { dataset: { label: "Status" } }, [el("span", { class: `pill ${cls}`, text: r.status_label })]),
         el("td", { dataset: { label: "Notes" }, text: r.notes || r.title || "" }),
+        el("td", { dataset: { label: "Feedback" } }, [
+          el("div", { class: "quiesce-row" }, [
+            r.listing_id
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-secondary btn-sm",
+                  text: "🛠️ Scrape Issue",
+                  onClick: async () => {
+                    const input = window.prompt(
+                      `Describe scrape issue for ${r.name} (e.g. 'Scraped ${fmtUsd(r.price_usd)}, actual price higher'):`,
+                      ""
+                    );
+                    if (input === null) return;
+                    try {
+                      const res = await apiJson(`/api/listings/${r.listing_id}/feedback`, {
+                        method: "POST",
+                        body: JSON.stringify({ action: "scrape_issue", notes: input.trim() }),
+                      });
+                      toast(`Scrape issue logged for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`);
+                      await refreshDashboard();
+                      renderDetailBody(item.id);
+                    } catch (err) {
+                      toast(`Feedback error: ${err.message}`);
+                    }
+                  },
+                })
+              : el("button", {
+                  type: "button",
+                  class: "btn btn-secondary btn-sm",
+                  text: "🛠️ Report Issue",
+                  onClick: async () => {
+                    const input = window.prompt(`Describe retailer/scrape issue for ${r.domain}:`, "");
+                    if (input === null) return;
+                    try {
+                      const res = await apiJson(`/api/items/${item.id}/retailer-feedback`, {
+                        method: "POST",
+                        body: JSON.stringify({ domain: r.domain, action: "scrape_issue", notes: input.trim() }),
+                      });
+                      toast(`Logged issue for ${res.provider_gap_domain} (Gap #${res.provider_gap_id})`);
+                      await refreshDashboard();
+                      renderDetailBody(item.id);
+                    } catch (err) {
+                      toast(`Feedback error: ${err.message}`);
+                    }
+                  },
+                }),
+            r.listing_id
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-secondary btn-sm",
+                  text: "🚫 Wrong Item",
+                  onClick: async () => {
+                    try {
+                      await apiJson(`/api/listings/${r.listing_id}/feedback`, {
+                        method: "POST",
+                        body: JSON.stringify({ action: "wrong" }),
+                      });
+                      toast(`Suppressed listing at ${r.name}`);
+                      await refreshDashboard();
+                      renderDetailBody(item.id);
+                    } catch (err) {
+                      toast(`Feedback error: ${err.message}`);
+                    }
+                  },
+                })
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-ghost btn-sm",
+              text: "✕ Drop Retailer",
+              onClick: async () => {
+                if (!window.confirm(`Remove ${r.domain} from ${item.name} retailers?`)) return;
+                try {
+                  await apiJson(`/api/items/${item.id}/retailer-feedback`, {
+                    method: "POST",
+                    body: JSON.stringify({ domain: r.domain, action: "remove" }),
+                  });
+                  toast(`Removed ${r.domain}`);
+                  await refreshDashboard();
+                  renderDetailBody(item.id);
+                } catch (err) {
+                  toast(`Remove failed: ${err.message}`);
+                }
+              },
+            }),
+          ]),
+        ]),
       ]);
     });
 
@@ -980,9 +1090,10 @@
               el("th", { scope: "col", text: "vs MSRP" }),
               el("th", { scope: "col", text: "Status" }),
               el("th", { scope: "col", text: "Notes" }),
+              el("th", { scope: "col", text: "Feedback" }),
             ]),
           ]),
-          el("tbody", {}, retailerRows.length ? retailerRows : [el("tr", {}, [el("td", { colspan: 6, class: "muted", text: "No retailers tracked yet." })])]),
+          el("tbody", {}, retailerRows.length ? retailerRows : [el("tr", {}, [el("td", { colspan: 7, class: "muted", text: "No retailers tracked yet." })])]),
         ]),
       ]),
     ]);
