@@ -166,10 +166,40 @@ async def search_google_shopping_serpapi(
         return []
 
 
+async def _searxng_search(
+    query: str, max_results: int, base_url: str
+) -> List[dict[str, str]]:
+    """Query self-hosted SearXNG JSON search API."""
+    endpoint = f"{base_url.rstrip('/')}/search"
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.get(
+            endpoint,
+            params={"q": query, "format": "json", "language": "en-US"},
+            headers={"Accept": "application/json", "User-Agent": "argos-deal-research/0.3"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    hits: List[dict[str, str]] = []
+    for row in data.get("results", []):
+        u = row.get("url") or ""
+        if not u:
+            continue
+        hits.append(
+            {
+                "title": row.get("title") or "",
+                "url": u,
+                "snippet": row.get("content") or "",
+            }
+        )
+        if len(hits) >= max_results:
+            break
+    return hits
+
+
 async def search_web(
     query: str, settings: Settings, max_results: int = 8
 ) -> List[dict[str, str]]:
-    """Run web search preferring SerpApi (if keyed), else Exa MCP / ddgs."""
+    """Run web search preferring SerpApi (if keyed), SearXNG (if configured), else Exa MCP / ddgs."""
     if settings.serpapi_key:
         try:
             hits = await _serpapi_search(query, max_results, settings.serpapi_key)
@@ -177,6 +207,14 @@ async def search_web(
                 return hits
         except Exception as exc:
             logger.warning("SerpApi search failed for %r: %s", query, exc)
+
+    if settings.searxng_url:
+        try:
+            hits = await _searxng_search(query, max_results, settings.searxng_url)
+            if hits:
+                return hits
+        except Exception as exc:
+            logger.warning("SearXNG search failed for %r: %s", query, exc)
 
     try:
         hits = await _exa_mcp_search(query, max_results)

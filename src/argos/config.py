@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     woot_api_key: str = ""
     keepa_api_key: str = ""
     serpapi_key: str = ""
+    searxng_url: str = ""
 
     enable_facebook_browser: bool = True
     enable_bestbuy_browser: bool = True
