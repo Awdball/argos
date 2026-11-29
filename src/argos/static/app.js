@@ -581,7 +581,7 @@
               text: "Inspect & Retailers",
               onClick: () => openDetailModal(item.id),
             }),
-            scanBtn, reinductBtn, deleteWatchBtn,
+            scanBtn,
           ]),
         ]),
       ]);
@@ -945,6 +945,8 @@
           el("span", { class: "pill", text: `Status: ${item.status}` }),
           el("span", { class: "pill", text: `Radius: ${item.radius_miles} mi` }),
           scanBtn,
+          reinductBtn,
+          deleteWatchBtn,
         ]),
         buildPriceLadder(item),
         item.induction_summary ? el("p", { style: "margin:0;", text: item.induction_summary }) : null,
