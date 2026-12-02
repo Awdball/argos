@@ -504,7 +504,13 @@ def create_app(
             retail_img_urls = [
                 lst.image_url
                 for lst in item.listings
-                if lst.image_url and lst.image_url.startswith("https://")
+                if lst.image_url
+                and lst.image_url.startswith("https://")
+                and lst.condition == "new"
+                and lst.state not in ("ignored", "quiesced_wrong_item", "quiesced_false_positive")
+                and not (lst.deal_reason or "").startswith(
+                    ("missing_required_token", "negative_keyword:", "universal_negative:", "placeholder")
+                )
             ]
         preferred = body.image_url if body else None
         exclude_urls: List[str] = []
