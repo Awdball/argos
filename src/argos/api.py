@@ -501,6 +501,11 @@ def create_app(
             name = item.name
             queries = list(item.search_queries or [])
             current_img_url = item.image_url or ""
+            retail_img_urls = [
+                lst.image_url
+                for lst in item.listings
+                if lst.image_url and lst.image_url.startswith("https://")
+            ]
         preferred = body.image_url if body else None
         exclude_urls: List[str] = []
         if body and body.alternative and not preferred:
@@ -508,8 +513,10 @@ def create_app(
         meta = await fetch_product_image(
             item_name=name,
             search_queries=queries,
+            retail_urls=retail_img_urls,
             preferred_url=preferred,
             exclude_urls=exclude_urls,
+            searxng_url=cfg.searxng_url,
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)

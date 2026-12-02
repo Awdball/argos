@@ -349,9 +349,10 @@ async def _stage2_classify_sector(
 
 async def _probe_retail_urls_for_prices(
     hits: List[dict], part_number: str = "", limit: int = 3
-) -> tuple[List[float], str]:
-    """Fetch top non-intermediary retail pages when snippets lack dollar prices."""
+) -> tuple[List[float], str, List[str]]:
+    """Fetch top non-intermediary retail pages for live prices and product image URLs."""
     prices: List[float] = []
+    img_urls: List[str] = []
     src_url = ""
     part_low = part_number.lower().strip()
     probed = 0
@@ -377,15 +378,22 @@ async def _probe_retail_urls_for_prices(
                         html_body = resp.text
             if html_body:
                 meta = extract_product_metadata(html_body)
-                if meta and meta.get("price"):
+                if meta:
                     title_low = (meta.get("title") or "").lower()
-                    if not part_low or part_low in title_low or part_low in url.lower():
-                        prices.append(float(meta["price"]))
-                        if not src_url:
-                            src_url = url
+                    matches_part = not part_low or part_low in title_low or part_low in url.lower()
+                    if matches_part:
+                        if meta.get("price"):
+                            prices.append(float(meta["price"]))
+                            if not src_url:
+                                src_url = url
+                        img = str(meta.get("image_url") or "").strip()
+                        if img.startswith("//"):
+                            img = f"https:{img}"
+                        if img.startswith("https://") and img not in img_urls:
+                            img_urls.append(img)
         except Exception:
             continue
-    return prices, src_url
+    return prices, src_url, img_urls
 
 
 async def _stage3_research_msrp_and_targets(
@@ -406,9 +414,12 @@ async def _stage3_research_msrp_and_targets(
     cl_samples = await _probe_craigslist_sample(_clean_short_query(msrp_q), settings, radius_miles=50)
 
     filtered_prices, msrp_source_url = _filter_msrp_outliers(retail_hits, canonical_name, part_number)
-    if len(filtered_prices) < 2 and retail_hits:
-        live_page_prices, live_url = await _probe_retail_urls_for_prices(retail_hits, part_number=part_number)
-        if live_page_prices:
+    retail_img_urls: List[str] = []
+    if retail_hits:
+        live_page_prices, live_url, retail_img_urls = await _probe_retail_urls_for_prices(
+            retail_hits, part_number=part_number
+        )
+        if len(filtered_prices) < 2 and live_page_prices:
             filtered_prices.extend(live_page_prices)
             if not msrp_source_url:
                 msrp_source_url = live_url
@@ -453,6 +464,7 @@ async def _stage3_research_msrp_and_targets(
     plan.setdefault("category", sector)
     plan["_has_real_evidence"] = bool(llm_succeeded or filtered_prices)
     plan["_filtered_prices"] = filtered_prices
+    plan["_retail_image_urls"] = retail_img_urls
     resolved_msrp_url = str(plan.get("msrp_source_url") or msrp_source_url or "").strip()
     return plan, retail_hits, used_hits, cl_samples, resolved_msrp_url
 
@@ -579,7 +591,9 @@ async def induct_item(
         image_meta = await fetch_product_image(
             item_name=item_name,
             search_queries=item_queries,
+            retail_urls=plan.get("_retail_image_urls") or [],
             preferred_url=plan.get("image_url"),
+            searxng_url=eff_settings.searxng_url,
         )
 
     with get_session() as session:
