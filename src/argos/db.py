@@ -56,6 +56,12 @@ def ensure_schema_migrations(engine: Engine) -> None:
         )
     if "user_id" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN user_id INTEGER")
+    if "watch_mode" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN watch_mode VARCHAR(32) NOT NULL DEFAULT 'deal'")
+    if "watch_url" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN watch_url TEXT NOT NULL DEFAULT ''")
+    if "last_stock_state" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN last_stock_state VARCHAR(32) NOT NULL DEFAULT 'unknown'")
     if engine.dialect.name == "postgresql" and "users" in inspector.get_table_names():
         statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
     if statements:

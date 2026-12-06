@@ -696,3 +696,25 @@ dialog::backdrop {
 .btn-danger { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
 .btn-danger:hover { background: rgba(239, 68, 68, 0.24); }
 @media (max-width: 700px) { .quiesce-row .btn { min-height: 36px; } }
+
+.mode-fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 0; }
+.mode-fieldset > legend { padding: 0 6px; }
+.mode-radio-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.mode-radio-opt {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+  background: var(--surface-alt);
+}
+.mode-radio-opt:has(input:checked) { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+.mode-radio-opt span { display: flex; flex-direction: column; gap: 2px; font-size: 0.88rem; }
+.mode-radio-opt small { font-size: 0.76rem; color: var(--muted); }
+.mode-section { display: flex; flex-direction: column; gap: 12px; }
+.mode-section[hidden] { display: none; }
+.error-msg { display: none; color: #f87171; font-size: 0.82rem; margin-top: 2px; }
+:is(.input, .textarea, .select):is(:user-invalid, .user-invalid-fallback) { border-color: #f87171; }
+:is(.input, .textarea, .select):is(:user-invalid, .user-invalid-fallback) + .error-msg { display: block; }
+.visually-hidden {
+  position: absolute !important; clip-path: inset(50%) !important; overflow: hidden !important;
+  width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
+  border: 0 !important; white-space: nowrap !important;
+}

@@ -221,16 +221,50 @@
       <h1 id="add-dialog-title">Induct New Watch Item</h1>
       <button type="button" class="btn btn-ghost btn-icon" data-close-dialog aria-label="Close add dialog">&times;</button>
     </div>
-    <form id="add-item-form" class="dialog-body">
-      <label class="field">
-        <span class="field-label">What are you hunting for?</span>
-        <textarea id="add-raw-request" class="textarea" rows="3" required autofocus placeholder="e.g. Milwaukee M18 Fuel 1/2 impact wrench or kit with 5.0Ah battery"></textarea>
-        <span class="field-hint">Argos will research new retail baselines, secondary comps, negative keywords, trusted retailers, geo-radius, and fetch a product image automatically.</span>
-      </label>
-      <label class="field">
-        <span class="field-label">2nd-Hand Max Distance (miles, optional)</span>
-        <input type="number" id="add-radius-miles" class="input" min="5" max="250" placeholder="Auto (based on item value, or e.g. 20)" />
-      </label>
+    <form id="add-item-form" class="dialog-body" aria-labelledby="add-dialog-title">
+      <fieldset class="mode-fieldset">
+        <legend class="field-label">Watch Type</legend>
+        <div class="mode-radio-row">
+          <label class="mode-radio-opt" for="add-mode-deal">
+            <input type="radio" id="add-mode-deal" name="watch_mode" value="deal" checked />
+            <span><strong>Deal Hunter</strong><small>Price drop &amp; 2nd-hand research</small></span>
+          </label>
+          <label class="mode-radio-opt" for="add-mode-stock">
+            <input type="radio" id="add-mode-stock" name="watch_mode" value="in_stock" />
+            <span><strong>In-Stock Monitor</strong><small>Alert on restock at direct URL</small></span>
+          </label>
+        </div>
+      </fieldset>
+      <div id="add-deal-fields" class="mode-section">
+        <div class="field">
+          <label class="field-label" for="add-raw-request">What are you hunting for? <span aria-hidden="true">*</span></label>
+          <span id="add-deal-hint" class="field-hint">Argos will research new retail baselines, secondary comps, negative keywords, trusted retailers, geo-radius, and fetch a product image automatically.</span>
+          <textarea id="add-raw-request" name="raw_request" class="textarea" rows="3" required autofocus aria-describedby="add-deal-hint" data-error="add-raw-error" placeholder="e.g. Milwaukee M18 Fuel 1/2 impact wrench or kit with 5.0Ah battery"></textarea>
+          <div id="add-raw-error" class="error-msg">Error: Enter the item you want Argos to research.</div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="add-radius-miles">2nd-Hand Max Distance (miles, optional)</label>
+          <input type="number" id="add-radius-miles" name="radius_miles" class="input" min="5" max="250" placeholder="Auto (based on item value, or e.g. 20)" />
+        </div>
+      </div>
+      <div id="add-stock-fields" class="mode-section" hidden>
+        <div class="field">
+          <label class="field-label" for="add-watch-url">Product Page URL <span aria-hidden="true">*</span></label>
+          <span id="add-url-hint" class="field-hint">Full http(s) product page URL to monitor for out-of-stock to in-stock changes.</span>
+          <input type="url" id="add-watch-url" name="watch_url" class="input" autocomplete="url" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="add-url-hint" data-error="add-url-error" placeholder="https://gbmfg.co/disco-chicken-22lr-12-5/" />
+          <div id="add-url-error" class="error-msg">Error: Enter a valid product URL starting with https:// or http://.</div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="add-stock-name">Item Name (optional)</label>
+            <input type="text" id="add-stock-name" name="custom_name" class="input" placeholder="Auto-detected from page title" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="add-max-price">Max Price Alert Cap ($ optional)</label>
+            <input type="number" id="add-max-price" name="max_price_usd" class="input" min="1" step="0.01" inputmode="decimal" placeholder="Any price when in stock" />
+          </div>
+        </div>
+      </div>
       <div class="checkbox-stack">
         <label class="check-row">
           <input type="checkbox" id="add-is-hot" />

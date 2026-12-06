@@ -66,16 +66,28 @@ def format_induction_card(item: WatchItem, settings: Settings) -> str:
     queries = ", ".join(f"<code>{html.escape(q)}</code>" for q in (item.search_queries or [])[:4])
     hot_badge = "🔥 HOT" if item.is_hot else "Standard"
 
-    parts = [
-        f"🛡 <b>Argos Watch #{item.id}: {html.escape(item.name)}</b>",
-        f"Category: <code>{html.escape(item.category)}</code> | Mode: <b>{hot_badge}</b> | Status: <code>{html.escape(item.status)}</code>",
-        "",
-        f"<b>Pricing Targets</b>",
-        f"• Retail Baseline: <b>{_fmt_usd(item.retail_baseline_usd)}</b>",
-        f"• New / Open-Box Target: <b>≤ {_fmt_usd(item.new_deal_target_usd)}</b>",
-        f"• Secondhand Target: <b>≤ {_fmt_usd(item.used_deal_target_usd)}</b>",
-        f"• Geo Radius: <b>{item.radius_miles} mi</b> around <code>{html.escape(settings.home_postal)}</code>",
-    ]
+    if getattr(item, "watch_mode", "deal") == "in_stock":
+        max_cap = _fmt_usd(item.new_deal_target_usd) if item.new_deal_target_usd else "any price"
+        stock_state = getattr(item, "last_stock_state", "unknown")
+        parts = [
+            f"📦 <b>Argos In-Stock Watch #{item.id}: {html.escape(item.name)}</b>",
+            f"Mode: <b>In-Stock ({hot_badge})</b> | Stock: <code>{html.escape(stock_state)}</code> | Status: <code>{html.escape(item.status)}</code>",
+            "",
+            f"• URL: {html.escape(getattr(item, 'watch_url', '') or '')}",
+            f"• Observed Price: <b>{_fmt_usd(item.retail_baseline_usd)}</b>",
+            f"• Alert Threshold: <b>≤ {max_cap}</b>",
+        ]
+    else:
+        parts = [
+            f"🛡 <b>Argos Watch #{item.id}: {html.escape(item.name)}</b>",
+            f"Category: <code>{html.escape(item.category)}</code> | Mode: <b>{hot_badge}</b> | Status: <code>{html.escape(item.status)}</code>",
+            "",
+            f"<b>Pricing Targets</b>",
+            f"• Retail Baseline: <b>{_fmt_usd(item.retail_baseline_usd)}</b>",
+            f"• New / Open-Box Target: <b>≤ {_fmt_usd(item.new_deal_target_usd)}</b>",
+            f"• Secondhand Target: <b>≤ {_fmt_usd(item.used_deal_target_usd)}</b>",
+            f"• Geo Radius: <b>{item.radius_miles} mi</b> around <code>{html.escape(settings.home_postal)}</code>",
+        ]
     if item.deal_likelihood:
         parts.extend(["", f"<b>Market Odds:</b> {html.escape(item.deal_likelihood)}"])
     if bundles:
@@ -111,7 +123,12 @@ def induction_keyboard(item: WatchItem) -> Optional[InlineKeyboardMarkup]:
 
 def format_deal_alert(item: WatchItem, listing: Listing, alert_reason: str) -> str:
     """Format an HTML deal alert card with landed price and distance."""
-    header = "📉 <b>PRICE DROP</b>" if alert_reason == "price_drop" else "🔥 <b>NEW DEAL FOUND</b>"
+    if alert_reason == "back_in_stock" or getattr(item, "watch_mode", "deal") == "in_stock":
+        header = "🟢 <b>BACK IN STOCK</b>"
+    elif alert_reason == "price_drop":
+        header = "📉 <b>PRICE DROP</b>"
+    else:
+        header = "🔥 <b>NEW DEAL FOUND</b>"
     ship_note = f" (+{_fmt_usd(listing.shipping_usd)} ship)" if listing.shipping_usd > 0 else ""
     pct_str = ""
     if item.retail_baseline_usd and item.retail_baseline_usd > 0:
@@ -202,6 +219,7 @@ class ArgosTelegramBot:
         self.app.add_handler(CommandHandler("start", self.cmd_start))
         self.app.add_handler(CommandHandler("help", self.cmd_start))
         self.app.add_handler(CommandHandler("add", self.cmd_add))
+        self.app.add_handler(CommandHandler("stock", self.cmd_stock))
         self.app.add_handler(CommandHandler("list", self.cmd_list))
         self.app.add_handler(CommandHandler("info", self.cmd_info))
         self.app.add_handler(CommandHandler("hot", self.cmd_hot))
@@ -347,6 +365,51 @@ class ArgosTelegramBot:
             "• <code>/providers</code> — Provider health & API budget"
         )
         await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+
+    async def cmd_stock(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._authorized(update) or not update.message:
+            return
+        raw = " ".join(context.args).strip()
+        if not raw:
+            await self._reply_safe(
+                update.message,
+                "Usage: <code>/stock &lt;https://product-url&gt; [optional name]</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        is_hot = False
+        if raw.lower().startswith("--hot "):
+            is_hot = True
+            raw = raw[6:].strip()
+        parts = raw.split(None, 1)
+        watch_url = parts[0].strip()
+        custom_name = parts[1].strip() if len(parts) > 1 else ""
+        if not watch_url.startswith(("http://", "https://")):
+            await self._reply_safe(
+                update.message,
+                "Please provide a full <code>http://</code> or <code>https://</code> product URL.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        await self._reply_safe(
+            update.message,
+            f"📦 Checking product page <code>{html.escape(watch_url)}</code>...",
+            parse_mode=ParseMode.HTML,
+        )
+        item_id = await induct_item(
+            custom_name or watch_url,
+            self.settings,
+            is_hot=is_hot,
+            auto_activate=True,
+            watch_mode="in_stock",
+            watch_url=watch_url,
+            custom_name=custom_name,
+        )
+        with get_session() as session:
+            item = session.get(WatchItem, item_id)
+            assert item is not None
+            card = format_induction_card(item, self.settings)
+        await self._reply_safe(update.message, card, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
     async def cmd_add(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._authorized(update) or not update.message:

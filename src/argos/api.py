@@ -93,6 +93,10 @@ class InductRequest(BaseModel):
     notify_telegram: bool = True
     fetch_image: bool = True
     radius_miles: Optional[int] = Field(default=None, ge=5, le=250)
+    watch_mode: str = "deal"
+    watch_url: str = ""
+    max_price_usd: Optional[float] = Field(default=None, gt=0)
+    custom_name: str = ""
     override_payload: Optional[Dict[str, Any]] = None
 
 
@@ -111,6 +115,8 @@ class WatchPatchRequest(BaseModel):
     name: Optional[str] = None
     is_hot: Optional[bool] = None
     status: Optional[str] = None
+    watch_mode: Optional[str] = None
+    watch_url: Optional[str] = None
     radius_miles: Optional[int] = None
     retail_baseline_usd: Optional[float] = None
     new_deal_target_usd: Optional[float] = None
@@ -193,6 +199,9 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "active_providers": item.active_providers,
         "radius_miles": item.radius_miles,
         "is_hot": item.is_hot,
+        "watch_mode": getattr(item, "watch_mode", "deal"),
+        "watch_url": getattr(item, "watch_url", ""),
+        "last_stock_state": getattr(item, "last_stock_state", "unknown"),
         "status": item.status,
         "induction_summary": item.induction_summary,
         "image_url": item.image_url,
@@ -563,6 +572,10 @@ def create_app(
             override_payload=override,
             fetch_image=req.fetch_image,
             user_id=getattr(request.state, "user_id", None),
+            watch_mode=req.watch_mode,
+            watch_url=req.watch_url,
+            max_price_usd=req.max_price_usd,
+            custom_name=req.custom_name,
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)

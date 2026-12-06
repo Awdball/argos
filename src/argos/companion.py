@@ -313,6 +313,8 @@ def build_item_companion_view(
     last_checked_dt = None
 
     for pname in item.active_providers or []:
+        if pname == "stock_page" and not (getattr(item, "watch_url", "") or "").strip():
+            continue
         prov = get_provider(pname)
         if prov is None:
             continue
@@ -407,6 +409,9 @@ def build_item_companion_view(
         "active_providers": item.active_providers or [],
         "radius_miles": item.radius_miles,
         "is_hot": item.is_hot,
+        "watch_mode": getattr(item, "watch_mode", "deal"),
+        "watch_url": getattr(item, "watch_url", ""),
+        "last_stock_state": getattr(item, "last_stock_state", "unknown"),
         "status": item.status,
         "induction_summary": item.induction_summary,
         "image_url": item.image_url,

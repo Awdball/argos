@@ -21,6 +21,7 @@ from argos.ollama_client import chat_json
 from argos.providers.craigslist import parse_craigslist_html
 from argos.providers.link_resolver import is_intermediary_domain
 from argos.providers.registry import default_active_providers
+from argos.providers.stock_page import fetch_stock_page
 from argos.providers.web_search import search_web
 
 logger = logging.getLogger(__name__)
@@ -527,6 +528,14 @@ async def _stage4_discover_sector_retailers(
     return verified, forum_hits
 
 
+def _slug_title_from_url(url: str) -> str:
+    path = urlparse(url).path.strip("/")
+    if not path:
+        return urlparse(url).netloc or url
+    slug = path.split("/")[-1]
+    return re.sub(r"[-_]+", " ", slug).strip().title() or url
+
+
 async def induct_item(
     raw_request: str,
     settings: Settings,
@@ -535,6 +544,10 @@ async def induct_item(
     override_payload: Optional[Dict[str, Any]] = None,
     fetch_image: bool = True,
     user_id: Optional[int] = None,
+    watch_mode: str = "deal",
+    watch_url: str = "",
+    max_price_usd: Optional[float] = None,
+    custom_name: str = "",
 ) -> int:
     """Research an item via 4 staged steps outside any DB transaction, then persist."""
     owner_user = None
@@ -552,7 +565,49 @@ async def induct_item(
     cl_samples: List[dict] = []
     msrp_source_url = ""
 
-    if override_payload is None:
+    mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
+    clean_watch_url = (watch_url or "").strip()
+    if mode == "in_stock" and not clean_watch_url and raw_request.strip().startswith(("http://", "https://")):
+        clean_watch_url = raw_request.strip()
+    initial_stock_state = "unknown"
+
+    if override_payload is None and mode == "in_stock":
+        parsed, fetch_err = await fetch_stock_page(clean_watch_url, eff_settings)
+        dom = urlparse(clean_watch_url).netloc.lower().removeprefix("www.")
+        resolved_name = (
+            (custom_name or "").strip()
+            or (raw_request.strip() if not raw_request.strip().startswith(("http://", "https://")) else "")
+            or (parsed.title if parsed and parsed.title else "")
+            or _slug_title_from_url(clean_watch_url)
+        )[:255]
+        if parsed and parsed.in_stock is True:
+            initial_stock_state = "in_stock"
+        elif parsed and parsed.in_stock is False:
+            initial_stock_state = "out_of_stock"
+        status_note = (
+            f"{initial_stock_state} ({parsed.reason})"
+            if parsed is not None
+            else f"unknown ({fetch_err or 'fetch failed'})"
+        )
+        plan = {
+            "name": resolved_name,
+            "category": "in_stock_watch",
+            "search_queries": [resolved_name[:80]],
+            "required_tokens": [],
+            "negative_keywords": [],
+            "bundle_components": [],
+            "retail_baseline_usd": parsed.price_usd if parsed and parsed.price_usd else None,
+            "new_deal_target_usd": _to_float(max_price_usd),
+            "used_deal_target_usd": None,
+            "deal_likelihood": f"Direct URL in-stock monitor ({dom or 'retailer'}) — initial state: {initial_stock_state}",
+            "trusted_retailers": [{"name": dom, "domain": dom, "url": clean_watch_url}] if dom else [],
+            "active_providers": ["stock_page"],
+            "induction_summary": f"Monitoring {clean_watch_url} for restock. Observed: {status_note}.",
+            "image_url": parsed.image_url if parsed and parsed.image_url else None,
+            "_retail_image_urls": [parsed.image_url] if parsed and parsed.image_url else [],
+        }
+        msrp_source_url = clean_watch_url
+    elif override_payload is None:
         val_info, val_hits = await _stage1_validate_product(raw_request, eff_settings)
         canonical_name = val_info["canonical_name"]
         part_number = val_info["part_number"]
@@ -614,6 +669,9 @@ async def induct_item(
             active_providers=plan.get("active_providers") or default_active_providers(),
             radius_miles=radius,
             is_hot=is_hot,
+            watch_mode=mode,
+            watch_url=clean_watch_url,
+            last_stock_state=initial_stock_state,
             status="active" if auto_activate else "pending_approval",
             induction_summary=str(plan.get("induction_summary") or ""),
             image_url=str(image_meta.get("image_url") or ""),

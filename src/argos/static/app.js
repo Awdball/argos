@@ -477,6 +477,15 @@
         },
       });
 
+      const isStockMode = item.watch_mode === "in_stock";
+      const stockState = item.last_stock_state || "unknown";
+      const stockLabel =
+        stockState === "in_stock"
+          ? "IN STOCK"
+          : stockState === "out_of_stock"
+          ? "Out of Stock"
+          : "Checking...";
+      const stockClass = stockState === "in_stock" ? "good" : stockState === "out_of_stock" ? "warn" : "muted";
       const newDelta = item.target_gap?.new_delta_usd;
       const deltaText =
         newDelta === null || newDelta === undefined
@@ -531,12 +540,18 @@
             el("div", { class: "muted", text: `Within ${item.radius_miles} mi` }),
           ]);
 
-      const cadenceText = [
-        `2nd-hand: ${fmtInterval(item.secondhand_interval_minutes)}`,
-        `Retail: ${fmtInterval(item.retail_interval_minutes)}`,
-        `Radius: ${item.radius_miles} mi`,
-        `Checked: ${fmtRelative(item.last_checked_at)}`,
-      ].join(" · ");
+      const cadenceText = isStockMode
+        ? [
+            `Stock check: ${fmtInterval(item.retail_interval_minutes || 15)}`,
+            `State: ${stockLabel}`,
+            `Checked: ${fmtRelative(item.last_checked_at)}`,
+          ].join(" · ")
+        : [
+            `2nd-hand: ${fmtInterval(item.secondhand_interval_minutes)}`,
+            `Retail: ${fmtInterval(item.retail_interval_minutes)}`,
+            `Radius: ${item.radius_miles} mi`,
+            `Checked: ${fmtRelative(item.last_checked_at)}`,
+          ].join(" · ");
 
       const scanBtn = el("button", {
         type: "button",
@@ -563,7 +578,10 @@
         el("div", { class: "card-media" }, [
           el("img", imgAttrs),
           el("div", { class: "media-badges" }, [
-            el("span", { class: "pill pill-accent", text: item.category }),
+            el("span", {
+              class: `pill ${isStockMode ? (stockState === "in_stock" ? "pill-good" : "pill-warn") : "pill-accent"}`,
+              text: isStockMode ? stockLabel : item.category,
+            }),
             hotBtn,
           ]),
         ]),
@@ -575,8 +593,34 @@
               text: `Status: ${item.status} · Exclusions: ${(item.negative_keywords || []).slice(0, 4).join(", ") || "none"}`,
             }),
           ]),
-          buildPriceLadder(item),
-          el("div", { class: "deal-split" }, [retailBox, shBox]),
+          isStockMode
+            ? el("div", { class: "deal-split" }, [
+                el("div", { class: "mini-box" }, [
+                  el("div", { class: "mini-box-label", text: "Stock Status" }),
+                  el("div", { class: `mini-box-val ${stockClass}`, text: stockLabel }),
+                  item.watch_url
+                    ? el("a", {
+                        href: safeHref(item.watch_url),
+                        target: "_blank",
+                        rel: "noopener",
+                        text: "Open Product Page",
+                      })
+                    : null,
+                ]),
+                el("div", { class: "mini-box" }, [
+                  el("div", { class: "mini-box-label", text: "Observed Price" }),
+                  el("div", {
+                    class: "mini-box-val",
+                    text: item.retail_baseline_usd ? fmtUsd(item.retail_baseline_usd) : "—",
+                  }),
+                  el("div", {
+                    class: "muted",
+                    text: item.new_deal_target_usd ? `Cap ≤ ${fmtUsd(item.new_deal_target_usd)}` : "Alert at any price",
+                  }),
+                ]),
+              ])
+            : buildPriceLadder(item),
+          isStockMode ? null : el("div", { class: "deal-split" }, [retailBox, shBox]),
           el("div", { class: "cadence-strip", text: cadenceText }),
           el("div", { class: "card-actions" }, [
             el("button", {
@@ -1144,6 +1188,8 @@
           radius_miles: fd.get("radius") ? Number(fd.get("radius")) : item.radius_miles,
           status: String(fd.get("status") || item.status),
           is_hot: fd.get("is_hot") === "on",
+          watch_mode: String(fd.get("watch_mode") || item.watch_mode || "deal"),
+          watch_url: String(fd.get("watch_url") || "").trim(),
           search_queries: String(fd.get("queries") || "")
             .split(",")
             .map((s) => s.trim())
@@ -1201,6 +1247,17 @@
           el("span", { class: "field-label", text: "Negative Keywords (comma-separated)" }),
           el("input", { class: "input", name: "negatives", value: (item.negative_keywords || []).join(", ") }),
         ]),
+        el("label", { class: "field" }, [
+          el("span", { class: "field-label", text: "Watch Mode" }),
+          el("select", { class: "select", name: "watch_mode" }, [
+            el("option", { value: "deal", text: "Deal Hunter", selected: (item.watch_mode || "deal") === "deal" }),
+            el("option", { value: "in_stock", text: "In-Stock Monitor", selected: item.watch_mode === "in_stock" }),
+          ]),
+        ]),
+        el("label", { class: "field" }, [
+          el("span", { class: "field-label", text: "Direct Product URL (In-Stock Monitor)" }),
+          el("input", { class: "input", type: "url", name: "watch_url", value: item.watch_url || "", placeholder: "https://..." }),
+        ]),
       ]),
       el("div", { class: "dialog-footer" }, [
         el("button", { type: "submit", class: "btn btn-primary btn-sm", text: "Save Changes" }),
@@ -1252,10 +1309,81 @@
     const form = document.getElementById("add-item-form");
     const submitBtn = document.getElementById("add-submit-btn");
     const progress = document.getElementById("add-progress");
+    const dealFields = document.getElementById("add-deal-fields");
+    const stockFields = document.getElementById("add-stock-fields");
+    const rawInput = document.getElementById("add-raw-request");
+    const urlInput = document.getElementById("add-watch-url");
+    const stockNameInput = document.getElementById("add-stock-name");
+    const maxPriceInput = document.getElementById("add-max-price");
+
+    const announcer = document.createElement("div");
+    announcer.setAttribute("aria-live", "polite");
+    announcer.classList.add("visually-hidden");
+    document.body.append(announcer);
+
+    const linkError = (ctrl, shown) => {
+      const errorId = ctrl.dataset?.error;
+      if (!errorId) return;
+      const ids = (ctrl.getAttribute("aria-describedby") || "")
+        .split(/\s+/)
+        .filter((id) => id && id !== errorId);
+      if (shown) ids.push(errorId);
+      if (ids.length) ctrl.setAttribute("aria-describedby", ids.join(" "));
+      else ctrl.removeAttribute("aria-describedby");
+    };
+
+    const syncAria = (ctrl, announce = false) => {
+      if (!ctrl.matches?.("input, select, textarea")) return;
+      const invalid = ctrl.matches(":user-invalid") || (!ctrl.validity.valid && ctrl.classList.contains("user-invalid-fallback"));
+      ctrl.setAttribute("aria-invalid", invalid ? "true" : "false");
+      linkError(ctrl, invalid);
+      if (announce && invalid && ctrl.dataset?.error) {
+        const msg = document.getElementById(ctrl.dataset.error)?.textContent?.trim();
+        if (msg) announcer.textContent = msg;
+      }
+    };
+
+    const currentMode = () => form.querySelector('input[name="watch_mode"]:checked')?.value || "deal";
+
+    const applyModeUI = () => {
+      const mode = currentMode();
+      const isStock = mode === "in_stock";
+      dealFields.hidden = isStock;
+      stockFields.hidden = !isStock;
+      rawInput.required = !isStock;
+      urlInput.required = isStock;
+      submitBtn.textContent = isStock ? "Add In-Stock Watch" : "Research & Induct";
+    };
+
+    form.querySelectorAll('input[name="watch_mode"]').forEach((r) => {
+      r.addEventListener("change", applyModeUI);
+    });
+    for (const ctrl of [rawInput, urlInput]) {
+      ctrl.setAttribute("aria-invalid", "false");
+      ctrl.addEventListener("blur", () => {
+        if (!ctrl.validity.valid) ctrl.classList.add("user-invalid-fallback");
+        syncAria(ctrl, true);
+      });
+      ctrl.addEventListener("input", () => {
+        if (ctrl.validity.valid) ctrl.classList.remove("user-invalid-fallback");
+        syncAria(ctrl, false);
+      });
+      ctrl.addEventListener("invalid", () => {
+        ctrl.classList.add("user-invalid-fallback");
+        syncAria(ctrl, true);
+      });
+    }
 
     openBtn.addEventListener("click", () => {
       progress.hidden = true;
       form.reset();
+      for (const ctrl of [rawInput, urlInput]) {
+        ctrl.classList.remove("user-invalid-fallback");
+        ctrl.setAttribute("aria-invalid", "false");
+        linkError(ctrl, false);
+      }
+      document.getElementById("add-mode-deal").checked = true;
+      applyModeUI();
       document.getElementById("add-auto-activate").checked = true;
       document.getElementById("add-notify-tg").checked = true;
       dialog.showModal();
@@ -1263,25 +1391,50 @@
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const raw = document.getElementById("add-raw-request").value.trim();
-      if (!raw) return;
+      const mode = currentMode();
+      const isStock = mode === "in_stock";
+      const activeRequired = isStock ? urlInput : rawInput;
+      if (!activeRequired.reportValidity()) {
+        activeRequired.focus();
+        return;
+      }
       submitBtn.disabled = true;
-      submitBtn.textContent = "Researching...";
+      submitBtn.textContent = isStock ? "Checking Page..." : "Researching...";
       progress.hidden = false;
-      progress.textContent = "Researching new/used pricing, negative guards, trusted retailers, local Craigslist & fetching product photo...";
+      progress.textContent = isStock
+        ? "Checking direct product page availability, price & product image..."
+        : "Researching new/used pricing, negative guards, trusted retailers, local Craigslist & fetching product photo...";
       try {
         const radiusRaw = document.getElementById("add-radius-miles")?.value;
         const radiusVal = radiusRaw ? Number(radiusRaw) : null;
+        const maxPriceRaw = maxPriceInput?.value;
+        const maxPriceVal = maxPriceRaw ? Number(maxPriceRaw) : null;
+        const watchUrl = urlInput.value.trim();
+        const customName = stockNameInput.value.trim();
+        const payload = isStock
+          ? {
+              raw_request: customName || watchUrl,
+              watch_mode: "in_stock",
+              watch_url: watchUrl,
+              custom_name: customName,
+              ...(maxPriceVal ? { max_price_usd: maxPriceVal } : {}),
+              is_hot: document.getElementById("add-is-hot").checked,
+              auto_activate: document.getElementById("add-auto-activate").checked,
+              notify_telegram: document.getElementById("add-notify-tg").checked,
+              fetch_image: true,
+            }
+          : {
+              raw_request: rawInput.value.trim(),
+              watch_mode: "deal",
+              is_hot: document.getElementById("add-is-hot").checked,
+              auto_activate: document.getElementById("add-auto-activate").checked,
+              notify_telegram: document.getElementById("add-notify-tg").checked,
+              fetch_image: true,
+              ...(radiusVal ? { radius_miles: radiusVal } : {}),
+            };
         const created = await apiJson("/api/items/induct", {
           method: "POST",
-          body: JSON.stringify({
-            raw_request: raw,
-            is_hot: document.getElementById("add-is-hot").checked,
-            auto_activate: document.getElementById("add-auto-activate").checked,
-            notify_telegram: document.getElementById("add-notify-tg").checked,
-            fetch_image: true,
-            ...(radiusVal ? { radius_miles: radiusVal } : {}),
-          }),
+          body: JSON.stringify(payload),
         });
         dialog.close();
         await refreshDashboard();
@@ -1291,7 +1444,7 @@
         progress.textContent = `Induction failed: ${err.message}`;
       } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Research & Induct";
+        applyModeUI();
       }
     });
   }

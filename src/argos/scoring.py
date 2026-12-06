@@ -78,10 +78,11 @@ def evaluate_listing(
     settings: Settings,
 ) -> EvaluationResult:
     """Deterministically evaluate scam/junk, keyword, geo, bundle, and price criteria."""
-    if raw.price_usd is None:
+    is_stock_watch = getattr(item, "watch_mode", "deal") == "in_stock" or raw.provider == "stock_page"
+    if raw.price_usd is None and not is_stock_watch:
         return EvaluationResult(False, 0.0, 0.0, "missing_price")
 
-    price = float(raw.price_usd)
+    price = float(raw.price_usd or 0.0)
     shipping = float(raw.shipping_usd or 0.0)
     promo_note = ""
     raw_dom = domain_of(raw.url)
@@ -108,29 +109,51 @@ def evaluate_listing(
                 break
     landed = round(price + shipping, 2)
 
-    if price <= 1.0 or int(round(price)) in _PLACEHOLDER_PRICES:
+    if not is_stock_watch and (price <= 1.0 or int(round(price)) in _PLACEHOLDER_PRICES):
         return EvaluationResult(False, landed, 0.0, "placeholder_or_scam_price")
 
     title = (raw.title or "").strip()
     if not title:
         return EvaluationResult(False, landed, 0.0, "missing_title")
 
-    hay = f"{title} {raw.description or ''}".lower()
+    if raw.provider != "stock_page":
+        hay = f"{title} {raw.description or ''}".lower()
 
-    for term in _UNIVERSAL_NEGATIVE_TERMS:
-        if _contains_term(hay, term):
-            return EvaluationResult(False, landed, 0.0, f"universal_negative:{term.strip()}")
+        for term in _UNIVERSAL_NEGATIVE_TERMS:
+            if _contains_term(hay, term):
+                return EvaluationResult(False, landed, 0.0, f"universal_negative:{term.strip()}")
 
-    for neg in item.negative_keywords or []:
-        if _contains_term(hay, str(neg)):
-            return EvaluationResult(False, landed, 0.0, f"negative_keyword:{neg}")
+        for neg in item.negative_keywords or []:
+            if _contains_term(hay, str(neg)):
+                return EvaluationResult(False, landed, 0.0, f"negative_keyword:{neg}")
 
-    if not _matches_required_tokens(hay, item.required_tokens or []):
-        return EvaluationResult(False, landed, 0.0, "missing_required_token")
+        if not _matches_required_tokens(hay, item.required_tokens or []):
+            return EvaluationResult(False, landed, 0.0, "missing_required_token")
+    else:
+        hay = f"{title} {raw.description or ''}".lower()
 
     if raw.distance_miles is not None and item.radius_miles:
         if raw.distance_miles > item.radius_miles * 1.15:
             return EvaluationResult(False, landed, 0.0, "outside_radius")
+
+    if getattr(item, "watch_mode", "deal") == "in_stock":
+        max_cap = item.new_deal_target_usd
+        if max_cap is not None and max_cap > 0 and landed > 0 and landed > max_cap:
+            return EvaluationResult(
+                False,
+                landed,
+                40.0,
+                f"in_stock_above_max:${landed:.2f}>${max_cap:.2f}",
+                effective_target_usd=max_cap,
+            )
+        reason_str = f"IN STOCK at ${landed:.2f}" if landed > 0 else "IN STOCK"
+        return EvaluationResult(
+            True,
+            landed,
+            95.0,
+            reason_str,
+            effective_target_usd=max_cap,
+        )
 
     is_retail = raw.market_type == "retail" or raw.condition == "new"
     base_target = item.new_deal_target_usd if is_retail else item.used_deal_target_usd
@@ -203,7 +226,7 @@ async def vet_deal_with_ai(
     settings: Settings,
 ) -> EvaluationResult:
     """Optionally sanity-check a candidate deal with Ollama (fast fallback on timeout)."""
-    if not eval_res.passed:
+    if not eval_res.passed or raw.provider == "stock_page" or getattr(item, "watch_mode", "deal") == "in_stock":
         return eval_res
     sys_prompt = (
         "You verify marketplace/retail deal matches. Reply ONLY with JSON: "
@@ -282,8 +305,9 @@ def should_notify(
         return False, eval_res.reason
 
     current_now = now or utcnow()
-    if existing is None or existing.state in ("new", "ignored"):
-        return True, "new_deal"
+    if existing is None or existing.state in ("new", "ignored", "out_of_stock"):
+        reason = "back_in_stock" if (existing is not None and existing.state == "out_of_stock") or eval_res.reason.startswith("IN STOCK") else "new_deal"
+        return True, reason
 
     if existing.state in (
         "quiesced_distance",
@@ -306,7 +330,7 @@ def should_notify(
             else existing.landed_cost_usd
         )
         threshold = ref_price * (1.0 - settings.price_drop_realert_pct)
-        if new_landed_cost <= threshold:
+        if ref_price > 0 and new_landed_cost > 0 and new_landed_cost <= threshold:
             return True, "price_drop"
         return False, "already_notified_no_drop"
 

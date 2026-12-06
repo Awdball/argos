@@ -310,6 +310,9 @@ async def run_provider_for_item(
             trusted_retailers=list(item.trusted_retailers or []),
             radius_miles=item.radius_miles,
             is_hot=item.is_hot,
+            watch_mode=getattr(item, "watch_mode", "deal"),
+            watch_url=getattr(item, "watch_url", ""),
+            last_stock_state=getattr(item, "last_stock_state", "unknown"),
             status=item.status,
         )
 
@@ -341,6 +344,22 @@ async def run_provider_for_item(
             )
 
         _record_api_usage(session, provider, result.api_calls)
+
+        if provider_name == "stock_page":
+            if result.error is None and not result.listings:
+                item.last_stock_state = "out_of_stock"
+                existing_stock = session.scalars(
+                    select(Listing).where(
+                        Listing.watch_item_id == item.id,
+                        Listing.provider == "stock_page",
+                    )
+                ).all()
+                for st_lst in existing_stock:
+                    if st_lst.state not in ("bought", "quiesced_wrong_item", "quiesced_false_positive"):
+                        st_lst.state = "out_of_stock"
+                        st_lst.last_seen_at = now
+            elif any(ev.passed for _, ev in evaluated):
+                item.last_stock_state = "in_stock"
 
         for raw, ev in evaluated:
             existing = session.scalar(
@@ -696,6 +715,8 @@ class SchedulerService:
                     ).all()
                 }
                 for pname in item.active_providers or []:
+                    if pname == "stock_page" and not (getattr(item, "watch_url", "") or "").strip():
+                        continue
                     prov = get_provider(pname)
                     if prov is None or not prov.is_configured(self.settings):
                         continue

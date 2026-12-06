@@ -33,6 +33,7 @@ def load_all_providers() -> None:
         reddit_classifieds,
         salterracing,
         slickdeals,
+        stock_page,
         universal_retail,
         woot,
     )
