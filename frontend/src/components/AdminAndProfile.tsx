@@ -53,6 +53,7 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
   const user = auth.user;
   const [displayName, setDisplayName] = useState("");
   const [postal, setPostal] = useState("");
+  const [homeCity, setHomeCity] = useState("");
   const [clSite, setClSite] = useState("");
   const [fbCity, setFbCity] = useState("");
   const [tgChat, setTgChat] = useState("");
@@ -66,6 +67,7 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
     if (!open || !user) return;
     setDisplayName(user.display_name);
     setPostal(user.home_postal);
+    setHomeCity(user.home_city || "");
     setClSite(user.craigslist_site);
     setFbCity(user.facebook_city_slug);
     setTgChat(user.telegram_chat_id ? String(user.telegram_chat_id) : "");
@@ -97,6 +99,7 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
       const payload: Record<string, unknown> = {
         display_name: displayName.trim(),
         home_postal: postal.trim(),
+        home_city: homeCity.trim(),
         craigslist_site: clSite.trim(),
         facebook_city_slug: fbCity.trim(),
         telegram_chat_id: tgChat.trim() ? Number(tgChat.trim()) : null,
@@ -141,6 +144,10 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
               <div className="field">
                 <label htmlFor="prof-postal">ZIP / Postal code</label>
                 <input id="prof-postal" type="text" value={postal} onChange={(e) => setPostal(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="prof-city">Town / City</label>
+                <input id="prof-city" type="text" placeholder="e.g., Austin, TX" value={homeCity} onChange={(e) => setHomeCity(e.target.value)} />
               </div>
               <div className="field">
                 <label htmlFor="prof-cl">Craigslist city slug</label>

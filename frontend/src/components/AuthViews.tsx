@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiJson } from "../lib/api";
 import type { UserProfile } from "../types";
 
@@ -207,11 +207,16 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
   const [checking, setChecking] = useState(true);
   const [inviteLabel, setInviteLabel] = useState("");
   const [invalidReason, setInvalidReason] = useState("");
+  const [step, setStep] = useState<1 | 2>(1);
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [postal, setPostal] = useState("76227");
+  const [postal, setPostal] = useState("");
+  const [homeCity, setHomeCity] = useState("");
+  const [marketSlug, setMarketSlug] = useState("");
+  const [lookingUpZip, setLookingUpZip] = useState(false);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -229,11 +234,59 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
       .finally(() => setChecking(false));
   }, [token]);
 
+  useEffect(() => {
+    const clean = postal.trim();
+    if (!/^\d{5}$/.test(clean)) return;
+    let cancelled = false;
+    setLookingUpZip(true);
+    apiJson<{ label: string; suggested_slug: string }>(
+      `/api/geo/lookup?postal=${encodeURIComponent(clean)}`
+    )
+      .then((info) => {
+        if (cancelled) return;
+        if (info.label) setHomeCity((prev) => prev || info.label);
+        if (info.suggested_slug) setMarketSlug((prev) => prev || info.suggested_slug);
+      })
+      .catch(() => {
+        // user can enter city manually if lookup unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setLookingUpZip(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [postal]);
+
+  function handleNextStep(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (username.trim().length < 2) {
+      setError("Username must be at least 2 characters.");
+      return;
+    }
+    if (!displayName.trim()) {
+      setError("Enter a display name.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    setStep(2);
+    setTimeout(() => stepHeadingRef.current?.focus(), 0);
+  }
+
   async function handleAccept(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (!postal.trim() || !homeCity.trim()) {
+      setError("Enter your ZIP code and town/city so Argos knows your secondhand search area.");
+      return;
+    }
     setBusy(true);
     try {
+      const slug = marketSlug.trim().toLowerCase();
       const res = await apiJson<{ user: UserProfile; recovery_codes: string[] }>(
         `/api/invites/${encodeURIComponent(token)}/accept`,
         {
@@ -242,7 +295,10 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
             username: username.trim(),
             display_name: displayName.trim(),
             password,
-            home_postal: postal.trim() || "76227",
+            home_postal: postal.trim(),
+            home_city: homeCity.trim(),
+            craigslist_site: slug,
+            facebook_city_slug: slug,
           }),
         }
       );
@@ -314,9 +370,21 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
   return (
     <main className="auth-shell">
       <div className="auth-card">
-        <h1 style={{ marginTop: 0, fontSize: "1.35rem" }}>Create your Argos account</h1>
+        <nav aria-label="Account setup progress" style={{ marginBottom: "0.85rem", fontSize: "0.82rem", color: "var(--text-muted)" }}>
+          <ol style={{ display: "flex", gap: "1rem", listStyle: "none", padding: 0, margin: 0 }}>
+            <li aria-current={step === 1 ? "step" : undefined} style={{ fontWeight: step === 1 ? 700 : 400, color: step === 1 ? "var(--accent)" : undefined }}>
+              1. Account &amp; Password
+            </li>
+            <li aria-current={step === 2 ? "step" : undefined} style={{ fontWeight: step === 2 ? 700 : 400, color: step === 2 ? "var(--accent)" : undefined }}>
+              2. Local Search Area
+            </li>
+          </ol>
+        </nav>
+
         {inviteLabel ? (
-          <p style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>Invite: {inviteLabel}</p>
+          <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
+            Invite: {inviteLabel}
+          </p>
         ) : null}
 
         {error ? (
@@ -325,82 +393,168 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
           </div>
         ) : null}
 
-        <form onSubmit={handleAccept}>
-          <div className="field">
-            <label htmlFor="inv-username">Username</label>
-            <input
-              id="inv-username"
-              name="username"
-              type="text"
-              required
-              minLength={2}
-              autoComplete="username"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-            />
-          </div>
+        {step === 1 ? (
+          <form onSubmit={handleNextStep}>
+            <h1 style={{ marginTop: 0, fontSize: "1.3rem" }}>Create your Argos account</h1>
+            <div className="field">
+              <label htmlFor="inv-username">Username</label>
+              <input
+                id="inv-username"
+                name="username"
+                type="text"
+                required
+                minLength={2}
+                autoComplete="username"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
+            </div>
 
-          <div className="field">
-            <label htmlFor="inv-display">Display name</label>
-            <input
-              id="inv-display"
-              name="display_name"
-              type="text"
-              required
-              autoComplete="name"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-            />
-          </div>
+            <div className="field">
+              <label htmlFor="inv-display">Display name</label>
+              <input
+                id="inv-display"
+                name="display_name"
+                type="text"
+                required
+                autoComplete="name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+              />
+            </div>
 
-          <div className="field">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <label htmlFor="inv-password">Password (min 8 characters)</label>
+            <div className="field">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <label htmlFor="inv-password">Password (min 8 characters)</label>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-pressed={showPw}
+                  onClick={() => setShowPw((v) => !v)}
+                >
+                  {showPw ? "Hide" : "Show"}
+                </button>
+              </div>
+              <input
+                id="inv-password"
+                name="password"
+                type={showPw ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                data-error="inv-pw-err"
+              />
+              <span id="inv-pw-err" className="error-msg">
+                Use at least 8 characters.
+              </span>
+            </div>
+
+            <button type="submit" className="btn btn-primary" style={{ width: "100%" }} enterKeyHint="next">
+              Next: Set Local Search Area &rarr;
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleAccept}>
+            <h1 ref={stepHeadingRef} tabIndex={-1} style={{ marginTop: 0, fontSize: "1.3rem" }}>
+              Set your local secondhand area
+            </h1>
+            <p style={{ color: "var(--text-muted)", fontSize: "0.88rem", marginTop: "0.25rem" }}>
+              Argos checks Craigslist and Facebook Marketplace within a driving radius (20–60 miles)
+              centered on your ZIP code and town. Set yours now so local deals match your area.
+            </p>
+
+            <div className="field">
+              <label htmlFor="inv-postal">ZIP / Postal code</label>
+              <span className="hint" id="inv-postal-hint">
+                {lookingUpZip ? "Looking up town..." : "Entering a 5-digit US ZIP auto-fills your city."}
+              </span>
+              <input
+                id="inv-postal"
+                name="postal"
+                type="text"
+                required
+                autoFocus
+                autoComplete="postal-code"
+                inputMode="numeric"
+                aria-describedby="inv-postal-hint"
+                placeholder="e.g., 78701"
+                value={postal}
+                onChange={(e) => setPostal(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="inv-city">Town / City</label>
+              <input
+                id="inv-city"
+                name="home_city"
+                type="text"
+                required
+                placeholder="e.g., Austin, TX"
+                value={homeCity}
+                onChange={(e) => setHomeCity(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="inv-market">Craigslist / Marketplace metro (optional)</label>
+              <span className="hint" id="inv-market-hint">
+                Closest Craigslist subdomain or metro slug (defaults from your town).
+              </span>
+              <input
+                id="inv-market"
+                name="market_slug"
+                type="text"
+                list="market-metro-list"
+                aria-describedby="inv-market-hint"
+                placeholder="e.g., austin, dallas, houston, denver"
+                value={marketSlug}
+                onChange={(e) => setMarketSlug(e.target.value)}
+              />
+              <datalist id="market-metro-list">
+                <option value="austin" />
+                <option value="dallas" />
+                <option value="houston" />
+                <option value="sanantonio" />
+                <option value="denver" />
+                <option value="chicago" />
+                <option value="seattle" />
+                <option value="atlanta" />
+                <option value="phoenix" />
+                <option value="losangeles" />
+                <option value="newyork" />
+              </datalist>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.5rem" }}>
               <button
                 type="button"
-                className="btn btn-sm"
-                aria-pressed={showPw}
-                onClick={() => setShowPw((v) => !v)}
+                className="btn"
+                enterKeyHint="previous"
+                onClick={() => {
+                  setError("");
+                  setStep(1);
+                }}
               >
-                {showPw ? "Hide" : "Show"}
+                &larr; Back
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={busy}
+                enterKeyHint="done"
+              >
+                {busy ? "Creating account..." : "Create Account"}
               </button>
             </div>
-            <input
-              id="inv-password"
-              name="password"
-              type={showPw ? "text" : "password"}
-              required
-              minLength={8}
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              data-error="inv-pw-err"
-            />
-            <span id="inv-pw-err" className="error-msg">
-              Use at least 8 characters.
-            </span>
-          </div>
-
-          <div className="field">
-            <label htmlFor="inv-postal">ZIP / Postal code (for local deal radius)</label>
-            <input
-              id="inv-postal"
-              name="postal"
-              type="text"
-              autoComplete="postal-code"
-              inputMode="numeric"
-              value={postal}
-              onChange={(e) => setPostal(e.target.value)}
-            />
-          </div>
-
-          <button type="submit" className="btn btn-primary" style={{ width: "100%" }} disabled={busy}>
-            {busy ? "Creating account..." : "Create account"}
-          </button>
-        </form>
+          </form>
+        )}
       </div>
     </main>
   );

@@ -52,11 +52,13 @@ class User(Base):
     api_token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    home_postal: Mapped[str] = mapped_column(String(24), default="76227", nullable=False)
+    home_postal: Mapped[str] = mapped_column(String(24), default="", nullable=False)
+    home_city: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     home_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     home_lon: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    craigslist_site: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
-    facebook_city_slug: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
+    craigslist_site: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    facebook_city_slug: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    locale_configured: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     default_wishlist_visibility: Mapped[str] = mapped_column(
         String(32), default="private", nullable=False

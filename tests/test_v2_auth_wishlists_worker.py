@@ -284,3 +284,75 @@ async def test_extension_clip_and_background_research_worker(tmp_path, monkeypat
         matched = next(i for i in items if i["id"] == clipped["id"])
         assert matched["research_status"] == "ready"
         assert matched["retail_baseline_usd"] == 499.0
+
+
+def test_invite_locale_configured_and_geo_lookup(tmp_path, monkeypatch):
+    async def fake_geocode(postal: str):
+        return (30.2672, -97.7431) if postal == "78701" else None
+
+    async def fake_lookup(postal: str):
+        if postal == "78701":
+            return {
+                "postal": "78701",
+                "city": "Austin",
+                "state_abbr": "TX",
+                "label": "Austin, TX",
+                "lat": 30.2672,
+                "lon": -97.7431,
+                "suggested_slug": "austin",
+            }
+        return None
+
+    monkeypatch.setattr("argos.api.geocode_postal", fake_geocode)
+    monkeypatch.setattr("argos.api.lookup_postal_place", fake_lookup)
+    app, _cfg = _make_auth_client(tmp_path)
+
+    with TestClient(app) as client:
+        r_geo = client.get("/api/geo/lookup?postal=78701")
+        assert r_geo.status_code == 200
+        assert r_geo.json()["suggested_slug"] == "austin"
+
+        with get_session() as s:
+            reed_tok = s.query(User).filter_by(username="reed").one().api_token
+
+        inv_tok = client.post(
+            "/api/invites",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"label": "Circle", "max_uses": 2},
+        ).json()["raw_token"]
+
+        # Accept WITH postal + city -> locale_configured=True and slug derived
+        r_ok = client.post(
+            f"/api/invites/{inv_tok}/accept",
+            json={
+                "username": "alex",
+                "display_name": "Alex",
+                "password": "Password1234!",
+                "home_postal": "78701",
+                "home_city": "Austin, TX",
+            },
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["user"]["locale_configured"] is True
+        assert r_ok.json()["user"]["craigslist_site"] == "austin"
+
+        # Accept WITHOUT postal -> locale_configured=False until updated
+        with TestClient(app) as client2:
+            r_no_loc = client2.post(
+                f"/api/invites/{inv_tok}/accept",
+                json={
+                    "username": "sam",
+                    "display_name": "Sam",
+                    "password": "Password1234!",
+                },
+            )
+            assert r_no_loc.status_code == 200
+            sam = r_no_loc.json()["user"]
+            assert sam["locale_configured"] is False
+
+            r_patch = client2.patch(
+                f"/api/users/{sam['id']}",
+                json={"home_postal": "78701", "home_city": "Austin, TX", "craigslist_site": "austin"},
+            )
+            assert r_patch.status_code == 200
+            assert r_patch.json()["locale_configured"] is True

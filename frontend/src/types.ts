@@ -4,10 +4,12 @@ export interface UserProfile {
   display_name: string;
   is_admin: boolean;
   home_postal: string;
+  home_city: string;
   home_lat?: number | null;
   home_lon?: number | null;
   craigslist_site: string;
   facebook_city_slug: string;
+  locale_configured: boolean;
   telegram_chat_id?: number | null;
   default_wishlist_visibility: WishlistVisibility;
   created_at?: string | null;

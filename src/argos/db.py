@@ -87,11 +87,18 @@ def ensure_schema_migrations(engine: Engine) -> None:
     if "wishlist_notes" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN wishlist_notes TEXT NOT NULL DEFAULT ''")
 
+    bool_true = "TRUE" if engine.dialect.name == "postgresql" else "1"
     if "users" in tables:
         ucols = {col["name"] for col in inspector.get_columns("users")}
         if "default_wishlist_visibility" not in ucols:
             statements.append(
                 "ALTER TABLE users ADD COLUMN default_wishlist_visibility VARCHAR(32) NOT NULL DEFAULT 'private'"
+            )
+        if "home_city" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN home_city VARCHAR(120) NOT NULL DEFAULT ''")
+        if "locale_configured" not in ucols:
+            statements.append(
+                f"ALTER TABLE users ADD COLUMN locale_configured BOOLEAN NOT NULL DEFAULT {bool_true}"
             )
         if engine.dialect.name == "postgresql":
             statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
@@ -144,6 +151,7 @@ def ensure_default_admin(session: Session) -> User:
         home_lon=settings.home_lon,
         craigslist_site=settings.craigslist_site,
         facebook_city_slug=settings.facebook_city_slug,
+        locale_configured=True,
         telegram_chat_id=settings.telegram_chat_id,
     )
     session.add(admin)

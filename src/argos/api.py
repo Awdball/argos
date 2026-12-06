@@ -49,7 +49,7 @@ from argos.db import (
     init_db,
     verify_password,
 )
-from argos.geo import geocode_postal
+from argos.geo import geocode_postal, lookup_postal_place, suggest_market_slug
 from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
 from argos.inductor import enqueue_item_research, induct_item, reinduct_item, upsert_provider_gap
 from argos.models import (
@@ -98,12 +98,14 @@ class UserPatchRequest(BaseModel):
     display_name: Optional[str] = None
     password: Optional[str] = None
     home_postal: Optional[str] = None
+    home_city: Optional[str] = None
     home_lat: Optional[float] = None
     home_lon: Optional[float] = None
     craigslist_site: Optional[str] = None
     facebook_city_slug: Optional[str] = None
     telegram_chat_id: Optional[int] = None
     default_wishlist_visibility: Optional[str] = None
+    locale_configured: Optional[bool] = None
 
 
 class LoginRequest(BaseModel):
@@ -129,9 +131,10 @@ class InviteAcceptRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=64)
     display_name: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=8, max_length=256)
-    home_postal: str = "76227"
-    craigslist_site: str = "dallas"
-    facebook_city_slug: str = "dallas"
+    home_postal: str = ""
+    home_city: str = ""
+    craigslist_site: str = ""
+    facebook_city_slug: str = ""
 
 
 class ResetConfirmRequest(BaseModel):
@@ -381,7 +384,7 @@ def _is_public_api_path(path: str, method: str) -> bool:
         return True
     if path.startswith("/api/invites/") and (method == "GET" or path.endswith("/accept")):
         return True
-    if path.startswith("/api/password-reset/"):
+    if path.startswith("/api/password-reset/") or path == "/api/geo/lookup":
         return True
     return False
 
@@ -423,10 +426,12 @@ def create_app(
             "display_name": u.display_name,
             "is_admin": u.is_admin,
             "home_postal": u.home_postal,
+            "home_city": getattr(u, "home_city", ""),
             "home_lat": u.home_lat,
             "home_lon": u.home_lon,
             "craigslist_site": u.craigslist_site,
             "facebook_city_slug": u.facebook_city_slug,
+            "locale_configured": bool(getattr(u, "locale_configured", True)),
             "telegram_chat_id": u.telegram_chat_id,
             "default_wishlist_visibility": getattr(u, "default_wishlist_visibility", "private"),
             "created_at": u.created_at.isoformat() if u.created_at else None,
@@ -796,12 +801,29 @@ def create_app(
                 "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
             }
 
+    @app.get("/api/geo/lookup")
+    async def api_geo_lookup(postal: str = Query(..., min_length=3, max_length=16)) -> dict:
+        info = await lookup_postal_place(postal)
+        if not info:
+            raise HTTPException(status_code=404, detail="ZIP code not found")
+        return info
+
     @app.post("/api/invites/{raw_token}/accept")
     async def accept_invite(raw_token: str, body: InviteAcceptRequest, request: Request) -> Response:
         uname = body.username.strip().lower().replace(" ", "_")
         if not uname or len(uname) < 2:
             raise HTTPException(status_code=400, detail="Username must be at least 2 characters")
-        coords = await geocode_postal(body.home_postal)
+        clean_postal = body.home_postal.strip()
+        clean_city = body.home_city.strip()
+        coords = await geocode_postal(clean_postal) if clean_postal else None
+        place = await lookup_postal_place(clean_postal) if (clean_postal and not clean_city) else None
+        if place and not clean_city:
+            clean_city = place["label"]
+        derived_slug = suggest_market_slug(clean_city.split(",")[0]) if clean_city else ""
+        cl_site = (body.craigslist_site or derived_slug).strip().lower()
+        fb_slug = (body.facebook_city_slug or cl_site or derived_slug).strip().lower()
+        locale_ready = bool(clean_postal and (clean_city or cl_site))
+
         with get_session() as session:
             invite = find_valid_invite(session, raw_token)
             if not invite:
@@ -815,11 +837,13 @@ def create_app(
                 password_hash=hash_password(body.password),
                 api_token=f"argos_{secrets.token_urlsafe(24)}",
                 is_admin=bool(invite.role_is_admin),
-                home_postal=body.home_postal.strip() or cfg.home_postal,
-                home_lat=coords[0] if coords else cfg.home_lat,
-                home_lon=coords[1] if coords else cfg.home_lon,
-                craigslist_site=(body.craigslist_site or cfg.craigslist_site).strip().lower(),
-                facebook_city_slug=(body.facebook_city_slug or cfg.facebook_city_slug).strip().lower(),
+                home_postal=clean_postal,
+                home_city=clean_city,
+                home_lat=coords[0] if coords else None,
+                home_lon=coords[1] if coords else None,
+                craigslist_site=cl_site,
+                facebook_city_slug=fb_slug,
+                locale_configured=locale_ready,
             )
             session.add(u)
             session.flush()
@@ -959,6 +983,12 @@ def create_app(
                 setattr(u, k, v)
             if coords:
                 u.home_lat, u.home_lon = coords
+            if (
+                any(f in updates for f in ("home_postal", "home_city", "craigslist_site", "facebook_city_slug"))
+                and "locale_configured" not in updates
+                and bool((u.home_postal or "").strip() and ((u.home_city or "").strip() or (u.craigslist_site or "").strip()))
+            ):
+                u.locale_configured = True
             session.flush()
             return _serialize_user(u)
 

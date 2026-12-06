@@ -74,6 +74,11 @@ export function App() {
   const [quickWlVis, setQuickWlVis] = useState<WishlistVisibility>("circle");
   const [adding, setAdding] = useState(false);
 
+  // Inline Locale setup state (when locale_configured is false)
+  const [locPostal, setLocPostal] = useState("");
+  const [locCity, setLocCity] = useState("");
+  const [savingLocale, setSavingLocale] = useState(false);
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
@@ -152,6 +157,38 @@ export function App() {
   function navigate(next: PageKey) {
     setPage(next);
     window.history.pushState({}, "", routePathForPage(next));
+  }
+
+  async function saveInlineLocale(e: FormEvent) {
+    e.preventDefault();
+    if (!auth.user || !locPostal.trim() || !locCity.trim()) return;
+    setSavingLocale(true);
+    try {
+      let clSlug = locCity.split(",")[0].replace(/[^a-zA-Z]/g, "").toLowerCase();
+      try {
+        const info = await apiJson<{ suggested_slug: string }>(
+          `/api/geo/lookup?postal=${encodeURIComponent(locPostal.trim())}`
+        );
+        if (info.suggested_slug) clSlug = info.suggested_slug;
+      } catch {
+        // fallback to derived slug
+      }
+      await apiJson(`/api/users/${auth.user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          home_postal: locPostal.trim(),
+          home_city: locCity.trim(),
+          craigslist_site: clSlug,
+          facebook_city_slug: clSlug,
+        }),
+      });
+      notify("Local secondhand search area saved.");
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not save location");
+    } finally {
+      setSavingLocale(false);
+    }
   }
 
   async function handleQuickAdd(e: FormEvent) {
@@ -338,6 +375,62 @@ export function App() {
       </header>
 
       <main className="main-container">
+        {auth.user && !auth.user.locale_configured ? (
+          <section
+            className="panel"
+            aria-label="Set your local secondhand search area"
+            style={{ marginBottom: "1rem", borderColor: "var(--accent)" }}
+          >
+            <h2 style={{ margin: "0 0 0.25rem", fontSize: "1.02rem" }}>
+              Set your ZIP code &amp; town for secondhand radius searches
+            </h2>
+            <p style={{ margin: "0 0 0.75rem", fontSize: "0.88rem", color: "var(--text-muted)" }}>
+              Your account doesn&apos;t have a location yet. Argos needs your ZIP code and town/city
+              to filter local Craigslist and Facebook Marketplace listings within your driving radius.
+            </p>
+            <form onSubmit={saveInlineLocale} className="quick-add-options" style={{ marginTop: 0 }}>
+              <div className="inline-field">
+                <label htmlFor="banner-postal">ZIP Code</label>
+                <input
+                  id="banner-postal"
+                  type="text"
+                  required
+                  inputMode="numeric"
+                  autoComplete="postal-code"
+                  placeholder="e.g., 78701"
+                  style={{ width: "110px" }}
+                  value={locPostal}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setLocPostal(v);
+                    if (/^\d{5}$/.test(v.trim())) {
+                      apiJson<{ label: string }>(`/api/geo/lookup?postal=${v.trim()}`)
+                        .then((info) => {
+                          if (info.label) setLocCity((prev) => prev || info.label);
+                        })
+                        .catch(() => {});
+                    }
+                  }}
+                />
+              </div>
+              <div className="inline-field">
+                <label htmlFor="banner-city">Town / City</label>
+                <input
+                  id="banner-city"
+                  type="text"
+                  required
+                  placeholder="e.g., Austin, TX"
+                  value={locCity}
+                  onChange={(e) => setLocCity(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={savingLocale}>
+                {savingLocale ? "Saving..." : "Save Location"}
+              </button>
+            </form>
+          </section>
+        ) : null}
+
         {page === "watches" ? (
           <>
             <section className="panel quick-add-bar" aria-label="Add item to watch">

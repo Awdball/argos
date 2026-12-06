@@ -66,3 +66,40 @@ async def geocode_postal(postal: str) -> Optional[tuple[float, float]]:
             return float(places[0]["latitude"]), float(places[0]["longitude"])
     except Exception:
         return None
+
+
+def suggest_market_slug(city: str) -> str:
+    """Convert a town/city name into a lowercase marketplace city slug fallback."""
+    cleaned = "".join(ch.lower() for ch in (city or "") if ch.isalpha())
+    return cleaned
+
+
+async def lookup_postal_place(postal: str) -> Optional[dict]:
+    """Resolve US ZIP code city, state, coordinates, and suggested market slug."""
+    import httpx
+
+    clean = (postal or "").strip().split("-")[0]
+    if not clean.isdigit() or len(clean) != 5:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get(f"https://api.zippopotam.us/us/{clean}")
+            if resp.status_code != 200:
+                return None
+            places = resp.json().get("places") or []
+            if not places:
+                return None
+            p = places[0]
+            city = str(p.get("place name") or "").strip()
+            state_abbr = str(p.get("state abbreviation") or "").strip()
+            return {
+                "postal": clean,
+                "city": city,
+                "state_abbr": state_abbr,
+                "label": f"{city}, {state_abbr}".strip(", "),
+                "lat": float(p["latitude"]),
+                "lon": float(p["longitude"]),
+                "suggested_slug": suggest_market_slug(city),
+            }
+    except Exception:
+        return None
