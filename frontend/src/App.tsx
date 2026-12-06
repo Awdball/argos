@@ -240,6 +240,51 @@ export function App() {
     }
   }
 
+  async function updateWishlistQuick(
+    item: WatchItemView,
+    nextWishlisted: boolean,
+    nextVis?: WishlistVisibility
+  ) {
+    const resolvedVis: WishlistVisibility =
+      nextVis ??
+      (nextWishlisted && item.wishlist_visibility === "private"
+        ? auth.user?.default_wishlist_visibility && auth.user.default_wishlist_visibility !== "private"
+          ? auth.user.default_wishlist_visibility
+          : "circle"
+        : item.wishlist_visibility);
+
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === item.id
+            ? { ...it, is_wishlisted: nextWishlisted, wishlist_visibility: resolvedVis }
+            : it
+        ),
+      };
+    });
+
+    try {
+      await apiJson(`/api/items/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          is_wishlisted: nextWishlisted,
+          wishlist_visibility: resolvedVis,
+        }),
+      });
+      notify(
+        nextWishlisted
+          ? `Added "${item.name}" to wishlist (${resolvedVis.replace("_", " ")}).`
+          : `Removed "${item.name}" from wishlist.`
+      );
+      void loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update wishlist");
+      void loadAll();
+    }
+  }
+
   async function handleListingFeedback(listingId: number, action: string) {
     // Optimistically remove feedbacked listing from view right away
     setDashboard((prev) => {
@@ -733,16 +778,47 @@ export function App() {
                       </div>
 
                       <div className="watch-card-actions">
-                        <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                          {item.viable_secondhand_deals.length} active deal
-                          {item.viable_secondhand_deals.length === 1 ? "" : "s"}
-                        </span>
+                        {!auth.user || item.user_id === auth.user.id ? (
+                          <div className="card-wl-controls">
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={item.is_wishlisted}
+                                onChange={(e) => void updateWishlistQuick(item, e.target.checked)}
+                              />
+                              Wishlist
+                            </label>
+                            {item.is_wishlisted ? (
+                              <select
+                                className="card-wl-vis"
+                                aria-label={`Wishlist visibility for ${item.name}`}
+                                value={item.wishlist_visibility}
+                                onChange={(e) =>
+                                  void updateWishlistQuick(
+                                    item,
+                                    true,
+                                    e.target.value as WishlistVisibility
+                                  )
+                                }
+                              >
+                                <option value="circle">My Circle</option>
+                                <option value="all_users">Everyone</option>
+                                <option value="selected_users">Selected</option>
+                                <option value="private">Private</option>
+                              </select>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                            @{item.owner?.username || "member"}
+                          </span>
+                        )}
                         <button
                           type="button"
                           className="btn btn-sm"
                           onClick={() => setSelectedItem({ item, wishlistReadOnly: false })}
                         >
-                          Inspect
+                          Inspect ({item.viable_secondhand_deals.length})
                         </button>
                       </div>
                     </article>

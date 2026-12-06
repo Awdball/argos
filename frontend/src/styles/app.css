@@ -671,9 +671,29 @@ button:focus-visible {
   padding: 0.6rem 0.9rem;
   border-block-start: 1px solid var(--border-color);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+
+.card-wl-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.card-wl-controls .checkbox-row {
+  min-height: 32px;
+  font-size: 0.82rem;
+  gap: 0.35rem;
+}
+
+.card-wl-vis {
+  min-height: 30px;
+  padding: 0.15rem 0.45rem;
+  font-size: 0.78rem;
 }
 
 /* Native Dialogs */
