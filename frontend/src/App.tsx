@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AdminView, applyArgosTheme, ProfileDialog } from "./components/AdminAndProfile";
 import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
@@ -61,9 +61,13 @@ export function App() {
   const [resetToken, setResetToken] = useState<string | undefined>(loc.resetToken);
   const [filterText, setFilterText] = useState("");
   const [ownerFilter, setOwnerFilter] = useState<"mine" | "all">("mine");
+  const [sortBy, setSortBy] = useState<"newest" | "deals" | "name">("newest");
   const [selectedItem, setSelectedItem] = useState<{ item: WatchItemView; wishlistReadOnly: boolean } | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [toastFocusWithin, setToastFocusWithin] = useState(false);
+  const toastRef = useRef<HTMLDivElement | null>(null);
+  const [justAdded, setJustAdded] = useState<WatchItemView | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Quick Add state
@@ -84,10 +88,19 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(""), 4200);
+    const el = toastRef.current;
+    if (el && "showPopover" in el) {
+      try {
+        if (toast && !el.matches(":popover-open")) el.showPopover();
+        else if (!toast && el.matches(":popover-open")) el.hidePopover();
+      } catch {
+        // fallback when popover state unavailable
+      }
+    }
+    if (!toast || toastFocusWithin) return;
+    const t = setTimeout(() => setToast(""), 4800);
     return () => clearTimeout(t);
-  }, [toast]);
+  }, [toast, toastFocusWithin]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -198,7 +211,7 @@ export function App() {
     setAdding(true);
     const isUrl = /^https?:\/\//i.test(raw);
     try {
-      await apiJson<WatchItemView>("/api/items/induct", {
+      const created = await apiJson<WatchItemView>("/api/items/induct", {
         method: "POST",
         body: JSON.stringify({
           raw_request: raw,
@@ -216,7 +229,8 @@ export function App() {
       setQuickMaxPrice("");
       setQuickHot(false);
       setQuickWishlist(false);
-      notify("Added! Researching prices and availability in background...");
+      setJustAdded(created);
+      notify(`Added "${created.name}". Researching prices in background.`);
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not add watch item");
@@ -287,18 +301,31 @@ export function App() {
     return <SignInView onAuthenticated={() => void loadAll()} />;
   }
 
-  const visibleItems = (dashboard?.items || []).filter((it) => {
-    if (ownerFilter === "mine" && auth.user && it.user_id !== auth.user.id) return false;
-    if (filterText.trim()) {
-      const q = filterText.trim().toLowerCase();
-      return (
-        it.name.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        it.raw_request.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const visibleItems = (dashboard?.items || [])
+    .filter((it) => {
+      if (ownerFilter === "mine" && auth.user && it.user_id !== auth.user.id) return false;
+      if (filterText.trim()) {
+        const q = filterText.trim().toLowerCase();
+        return (
+          it.name.toLowerCase().includes(q) ||
+          it.category.toLowerCase().includes(q) ||
+          it.raw_request.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aActive = a.research_status === "queued" || a.research_status === "researching" || a.id === justAdded?.id;
+      const bActive = b.research_status === "queued" || b.research_status === "researching" || b.id === justAdded?.id;
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      if (sortBy === "name") return a.name.localeCompare(b.name);
+      if (sortBy === "deals") return b.viable_secondhand_deals.length - a.viable_secondhand_deals.length || b.id - a.id;
+      return b.id - a.id;
+    });
+
+  const liveJustAdded = justAdded
+    ? dashboard?.items.find((x) => x.id === justAdded.id) || justAdded
+    : null;
 
   const activeSelected = selectedItem
     ? selectedItem.wishlistReadOnly
@@ -490,6 +517,37 @@ export function App() {
                   ) : null}
                 </div>
               </form>
+
+              {liveJustAdded ? (
+                <div className="inline-confirm" role="status">
+                  <div>
+                    <strong>Added &ldquo;{liveJustAdded.name}&rdquo;</strong>
+                    <span style={{ color: "var(--text-muted)", marginLeft: "0.5rem" }}>
+                      {liveJustAdded.research_status === "ready"
+                        ? "Research complete — shown at top of your watchlist."
+                        : liveJustAdded.research_status === "failed"
+                        ? `Research hit an error: ${liveJustAdded.research_error || "check details"}`
+                        : "Researching prices & retailers in background..."}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: "0.4rem" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSelectedItem({ item: liveJustAdded, wishlistReadOnly: false })}
+                    >
+                      Inspect
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setJustAdded(null)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </section>
 
             <div className="toolbar">
@@ -505,6 +563,18 @@ export function App() {
               </search>
 
               <div className="toolbar-group">
+                <div className="inline-field">
+                  <label htmlFor="watch-sort">Sort:</label>
+                  <select
+                    id="watch-sort"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as "newest" | "deals" | "name")}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="deals">Most deals</option>
+                    <option value="name">Name (A–Z)</option>
+                  </select>
+                </div>
                 {(dashboard?.users.length || 0) > 1 ? (
                   <div className="inline-field">
                     <label htmlFor="owner-scope">Scope:</label>
@@ -536,8 +606,9 @@ export function App() {
                   const topDeal = item.viable_secondhand_deals[0];
                   const topDealHref = topDeal ? safeHref(topDeal.url) : undefined;
                   const stockHref = item.watch_mode === "in_stock" ? safeHref(item.watch_url) : undefined;
+                  const isHighlighted = item.id === liveJustAdded?.id;
                   return (
-                    <article key={item.id} className="watch-card">
+                    <article key={item.id} className={`watch-card${isHighlighted ? " watch-card-recent" : ""}`}>
                       <div className="watch-card-top">
                         <img
                           src={item.image_endpoint}
@@ -790,11 +861,26 @@ export function App() {
       <div aria-live="polite" className="visually-hidden">
         {toast}
       </div>
-      {toast ? (
-        <div role="status" className="toast-banner">
-          {toast}
+      <div role="region" aria-label="Notifications" className="toast-region">
+        <div
+          ref={toastRef}
+          {...({ popover: "manual" } as Record<string, string>)}
+          className="toast-banner"
+          hidden={!toast}
+          onFocus={() => setToastFocusWithin(true)}
+          onBlur={() => setToastFocusWithin(false)}
+        >
+          <span>{toast}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close notification"
+            onClick={() => setToast("")}
+          >
+            Dismiss
+          </button>
         </div>
-      ) : null}
+      </div>
     </>
   );
 }
