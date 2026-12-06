@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiJson, formatMoney, safeHref } from "../lib/api";
 import type { WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
+import { TargetPriceReasoning } from "./TargetPriceReasoning";
 
 interface WishlistsViewProps {
   onOpenItem: (item: WatchItemView) => void;
@@ -164,9 +165,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                           </div>
                           <div>
                             <span className="price-cell-label">Target</span>
-                            <span className="price-cell-val">
-                              {formatMoney(item.new_deal_target_usd ?? item.used_deal_target_usd)}
-                            </span>
+                            <TargetPriceReasoning item={item} />
                           </div>
                         </div>
 

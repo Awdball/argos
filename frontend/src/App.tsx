@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AdminView, applyArgosTheme, ProfileDialog } from "./components/AdminAndProfile";
 import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
+import { TargetPriceReasoning } from "./components/TargetPriceReasoning";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
 import { WishlistsView } from "./components/WishlistsView";
 import { apiJson, formatMoney, safeHref } from "./lib/api";
@@ -664,9 +665,7 @@ export function App() {
                         </div>
                         <div>
                           <span className="price-cell-label">Target</span>
-                          <span className="price-cell-val">
-                            {formatMoney(item.used_deal_target_usd ?? item.new_deal_target_usd)}
-                          </span>
+                          <TargetPriceReasoning item={item} />
                         </div>
                       </div>
 
