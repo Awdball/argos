@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AdminView, ProfileDialog } from "./components/AdminAndProfile";
+import { AdminView, applyArgosTheme, ProfileDialog } from "./components/AdminAndProfile";
 import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
 import { WishlistsView } from "./components/WishlistsView";
@@ -103,6 +103,16 @@ export function App() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "argos-theme") {
+        applyArgosTheme(e.newValue || "system");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     if (!auth.authenticated && auth.require_auth) return;

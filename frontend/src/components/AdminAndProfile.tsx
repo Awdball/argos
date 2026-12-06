@@ -3,6 +3,44 @@ import { apiJson, formatRelativeTime } from "../lib/api";
 import type { AuthState, DashboardPayload, InviteRecord, UserProfile } from "../types";
 import { NativeDialog } from "./NativeDialog";
 
+interface ThemeOption {
+  id: string;
+  label: string;
+  subtitle: string;
+  swatch: string;
+  scheme: "light dark" | "light" | "dark";
+}
+
+export const ARGOS_THEMES: ThemeOption[] = [
+  { id: "system", label: "System Auto", subtitle: "OS light / dark", swatch: "linear-gradient(135deg, #f6f4ef 50%, #141311 50%)", scheme: "light dark" },
+  { id: "light", label: "Argos Light", subtitle: "Warm paper", swatch: "#f6f4ef", scheme: "light" },
+  { id: "dark", label: "Argos Dark", subtitle: "Neutral charcoal", swatch: "#1d1c19", scheme: "dark" },
+  { id: "cyber", label: "Cyber Slate", subtitle: "Electric cyan", swatch: "#00a8e8", scheme: "dark" },
+  { id: "gruvbox", label: "Gruvbox", subtitle: "Warm retro", swatch: "#fe8019", scheme: "dark" },
+  { id: "solarized", label: "Solarized", subtitle: "Deep teal", swatch: "#2aa198", scheme: "dark" },
+  { id: "e-ink", label: "E-Ink Paper", subtitle: "Zero-motion ink", swatch: "#ffffff", scheme: "light" },
+  { id: "e-ink-dark", label: "E-Ink Dark", subtitle: "Mono charcoal", swatch: "#e0e0e0", scheme: "dark" },
+  { id: "nord", label: "Nord", subtitle: "Arctic frost", swatch: "#88c0d0", scheme: "dark" },
+  { id: "catppuccin-mocha", label: "Catppuccin", subtitle: "Mocha pastel", swatch: "#cba6f7", scheme: "dark" },
+  { id: "tokyo-night", label: "Tokyo Night", subtitle: "Indigo storm", swatch: "#7aa2f7", scheme: "dark" },
+  { id: "dracula", label: "Dracula", subtitle: "Vampire dark", swatch: "#bd93f9", scheme: "dark" },
+  { id: "rose-pine", label: "Rosé Pine", subtitle: "Rose & gold", swatch: "#ebbcba", scheme: "dark" },
+  { id: "everforest", label: "Everforest", subtitle: "Sage forest", swatch: "#a7c080", scheme: "dark" },
+  { id: "amber-crt", label: "Amber CRT", subtitle: "P3 phosphor", swatch: "#ffb000", scheme: "dark" },
+  { id: "parchment", label: "Parchment", subtitle: "Sepia & vellum", swatch: "#d8c39e", scheme: "light" },
+];
+
+export function applyArgosTheme(themeId: string): void {
+  const found = ARGOS_THEMES.find((t) => t.id === themeId) || ARGOS_THEMES[0];
+  if (found.id === "system") {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.setAttribute("data-theme", found.id);
+  }
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute("content", found.scheme);
+}
+
 interface ProfileDialogProps {
   open: boolean;
   auth: AuthState;
@@ -19,7 +57,7 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
   const [fbCity, setFbCity] = useState("");
   const [tgChat, setTgChat] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [colorPref, setColorPref] = useState<"light dark" | "light" | "dark">("light dark");
+  const [activeTheme, setActiveTheme] = useState<string>("system");
   const [apiToken, setApiToken] = useState("");
   const [freshCodes, setFreshCodes] = useState<string[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -33,20 +71,19 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
     setTgChat(user.telegram_chat_id ? String(user.telegram_chat_id) : "");
     setNewPassword("");
     setFreshCodes(null);
-    const stored = localStorage.getItem("argos-color-scheme");
-    setColorPref(stored === "light" || stored === "dark" ? stored : "light dark");
+    const stored = localStorage.getItem("argos-theme") || "system";
+    setActiveTheme(ARGOS_THEMES.some((t) => t.id === stored) ? stored : "system");
     apiJson<{ api_token: string }>("/api/extension/bootstrap")
       .then((res) => setApiToken(res.api_token))
       .catch(() => {});
   }, [open, user]);
 
-  function applyColorPref(next: "light dark" | "light" | "dark") {
-    setColorPref(next);
-    const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) meta.setAttribute("content", next);
+  function selectTheme(nextThemeId: string) {
+    setActiveTheme(nextThemeId);
+    applyArgosTheme(nextThemeId);
     try {
-      if (next === "light dark") localStorage.removeItem("argos-color-scheme");
-      else localStorage.setItem("argos-color-scheme", next);
+      if (nextThemeId === "system") localStorage.removeItem("argos-theme");
+      else localStorage.setItem("argos-theme", nextThemeId);
     } catch {
       // ignore storage failure
     }
@@ -136,24 +173,23 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
           </form>
 
           <div className="panel">
-            <h2 style={{ marginTop: 0, fontSize: "1rem" }}>Appearance</h2>
-            <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
-              {(
-                [
-                  ["light dark", "System default"],
-                  ["light", "Light"],
-                  ["dark", "Dark"],
-                ] as const
-              ).map(([val, label]) => (
-                <label key={val} className="checkbox-row">
-                  <input
-                    type="radio"
-                    name="color-pref"
-                    checked={colorPref === val}
-                    onChange={() => applyColorPref(val)}
-                  />
-                  {label}
-                </label>
+            <h2 style={{ marginTop: 0, fontSize: "1rem" }}>Theme &amp; Appearance</h2>
+            <div className="theme-grid" role="radiogroup" aria-label="Color themes">
+              {ARGOS_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={activeTheme === t.id}
+                  className="theme-card"
+                  onClick={() => selectTheme(t.id)}
+                >
+                  <span className="theme-swatch" style={{ background: t.swatch }} />
+                  <span>
+                    <span className="theme-title" style={{ display: "block" }}>{t.label}</span>
+                    <span className="theme-desc" style={{ display: "block" }}>{t.subtitle}</span>
+                  </span>
+                </button>
               ))}
             </div>
           </div>

@@ -23,6 +23,8 @@
 
   --teal-light: #0f6b63;
   --teal-dark: #34c2b5;
+  --teal-contrast-light: #ffffff;
+  --teal-contrast-dark: #071e1c;
 
   --danger-light: #b42318;
   --danger-dark: #f97066;
@@ -36,6 +38,7 @@
   --accent: var(--accent-light);
   --accent-contrast: var(--accent-contrast-light);
   --teal: var(--teal-light);
+  --teal-contrast: var(--teal-contrast-light);
   --danger: var(--danger-light);
   --shadow-card: 0 1px 2px rgba(20, 18, 12, 0.06), 0 4px 14px rgba(20, 18, 12, 0.04);
 
@@ -56,6 +59,7 @@
     --accent: var(--accent-dark);
     --accent-contrast: var(--accent-contrast-dark);
     --teal: var(--teal-dark);
+    --teal-contrast: var(--teal-contrast-dark);
     --danger: var(--danger-dark);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
   }
@@ -70,6 +74,7 @@
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
     --teal: light-dark(var(--teal-light), var(--teal-dark));
+    --teal-contrast: light-dark(var(--teal-contrast-light), var(--teal-contrast-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
   }
 
@@ -323,7 +328,62 @@ button:focus-visible {
 .btn-teal {
   background: var(--teal);
   border-color: var(--teal);
-  color: #ffffff;
+  color: var(--teal-contrast);
+}
+
+.btn-teal:hover:not(:disabled) {
+  filter: brightness(0.92);
+  background: var(--teal);
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.55rem;
+}
+
+.theme-card {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-card:hover {
+  background: var(--bg-subtle);
+}
+
+.theme-card[aria-checked="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--bg-subtle);
+}
+
+.theme-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.theme-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.theme-desc {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.2;
 }
 
 .btn-danger {
