@@ -1,6 +1,7 @@
 export interface UserProfile {
   id: number;
   username: string;
+  email?: string | null;
   display_name: string;
   is_admin: boolean;
   home_postal: string;

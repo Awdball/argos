@@ -356,3 +356,106 @@ def test_invite_locale_configured_and_geo_lookup(tmp_path, monkeypatch):
             )
             assert r_patch.status_code == 200
             assert r_patch.json()["locale_configured"] is True
+
+
+def test_cloudflare_access_jwt_sso_and_header_spoofing_protection(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_key = priv_key.public_key()
+    aud = "test-aud-tag"
+    team = "awdball.cloudflareaccess.com"
+
+    class FakeJWKClient:
+        def get_signing_key_from_jwt(self, token: str):
+            return SimpleNamespace(key=pub_key)
+
+    monkeypatch.setattr("argos.auth._get_cf_jwks_client", lambda url: FakeJWKClient())
+
+    db_url = f"sqlite:///{tmp_path / 'cf_sso.db'}"
+    init_db(db_url)
+    cfg = Settings(
+        database_url=db_url,
+        enable_telegram=False,
+        enable_scheduler=False,
+        argos_require_auth=True,
+        cf_access_team_domain=team,
+        cf_access_aud=aud,
+        cf_access_auto_provision=True,
+        cf_access_admin_emails="Zero.wrx@gmail.com,reed.fiegener@gmail.com",
+    )
+    app = create_app(settings=cfg, enable_background=False)
+
+    def sign_cf_jwt(email: str, *, audience: str = aud, exp_delta_min: int = 30) -> str:
+        now = datetime.now(timezone.utc)
+        return jwt.encode(
+            {
+                "aud": [audience],
+                "iss": f"https://{team}",
+                "email": email,
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=exp_delta_min)).timestamp()),
+            },
+            priv_key,
+            algorithm="RS256",
+        )
+
+    with TestClient(app) as client:
+        # 1. Spoofing plain Cf-Access-Authenticated-User-Email without valid JWT must fail (401)
+        r_spoof = client.get(
+            "/api/items",
+            headers={"Cf-Access-Authenticated-User-Email": "Zero.wrx@gmail.com"},
+        )
+        assert r_spoof.status_code == 401
+
+        # 2. Wrong AUD JWT must fail (401)
+        bad_jwt = sign_cf_jwt("Zero.wrx@gmail.com", audience="wrong-aud")
+        assert client.get("/api/items", headers={"Cf-Access-Jwt-Assertion": bad_jwt}).status_code == 401
+
+        # 3. Valid admin JWT resolves directly to seeded admin user 'reed'
+        admin_jwt = sign_cf_jwt("Zero.wrx@gmail.com")
+        me_admin = client.get("/api/auth/me", headers={"Cf-Access-Jwt-Assertion": admin_jwt}).json()
+        assert me_admin["authenticated"] is True
+        assert me_admin["auth_method"] == "cf_access"
+        assert me_admin["user"]["username"] == "reed"
+        assert me_admin["user"]["is_admin"] is True
+        assert me_admin["user"]["email"] == "zero.wrx@gmail.com"
+
+        # 4. Valid friend JWT auto-provisions an isolated member account with locale_configured=False
+        friend_jwt = sign_cf_jwt("alex.taylor@example.com")
+        me_friend = client.get("/api/auth/me", headers={"Cf-Access-Jwt-Assertion": friend_jwt}).json()
+        assert me_friend["authenticated"] is True
+        assert me_friend["user"]["is_admin"] is False
+        assert me_friend["user"]["email"] == "alex.taylor@example.com"
+        assert me_friend["user"]["locale_configured"] is False
+
+        # 5. Invite flow with verified CF JWT allows passwordless onboarding + binds email
+        inv = client.post(
+            "/api/invites",
+            headers={"Cf-Access-Jwt-Assertion": admin_jwt},
+            json={"label": "Jordan"},
+        ).json()
+        jordan_jwt = sign_cf_jwt("jordan@example.com")
+        prev = client.get(
+            f"/api/invites/{inv['raw_token']}",
+            headers={"Cf-Access-Jwt-Assertion": jordan_jwt},
+        ).json()
+        assert prev["sso_email"] == "jordan@example.com"
+
+        acc = client.post(
+            f"/api/invites/{inv['raw_token']}/accept",
+            headers={"Cf-Access-Jwt-Assertion": jordan_jwt},
+            json={
+                "username": "jordan",
+                "display_name": "Jordan",
+                "password": "",
+                "home_postal": "78701",
+                "home_city": "Austin, TX",
+            },
+        )
+        assert acc.status_code == 200
+        assert acc.json()["user"]["email"] == "jordan@example.com"
+        assert acc.json()["user"]["locale_configured"] is True

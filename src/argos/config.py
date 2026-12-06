@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     argos_cookie_secure: Optional[bool] = None
     argos_public_url: str = ""
 
+    # Cloudflare Zero Trust Access SSO
+    cf_access_team_domain: str = ""
+    cf_access_aud: str = ""
+    cf_access_auto_provision: bool = True
+    cf_access_admin_emails: str = ""
+
     port: int = 8080
     argos_api_key: str = ""
     enable_telegram: bool = True

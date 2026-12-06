@@ -29,10 +29,12 @@ from argos.auth import (
     find_valid_reset_token,
     get_session_secret,
     issue_recovery_codes,
+    resolve_or_provision_cf_user,
     serialize_anonymous_claim_for_viewer,
     set_item_share_viewer_ids,
     set_owner_circle_viewer_ids,
     sign_session_cookie,
+    verify_cf_access_jwt,
     verify_session_cookie,
 )
 from argos.companion import (
@@ -86,6 +88,7 @@ _DIST_DIR = _STATIC_DIR / "dist"
 class UserCreateRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=64)
     display_name: str = Field(..., min_length=1, max_length=120)
+    email: Optional[str] = None
     password: str = ""
     home_postal: str = "76227"
     craigslist_site: str = "dallas"
@@ -96,6 +99,7 @@ class UserCreateRequest(BaseModel):
 
 class UserPatchRequest(BaseModel):
     display_name: Optional[str] = None
+    email: Optional[str] = None
     password: Optional[str] = None
     home_postal: Optional[str] = None
     home_city: Optional[str] = None
@@ -130,7 +134,7 @@ class InviteCreateRequest(BaseModel):
 class InviteAcceptRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=64)
     display_name: str = Field(..., min_length=1, max_length=120)
-    password: str = Field(..., min_length=8, max_length=256)
+    password: str = Field(default="", max_length=256)
     home_postal: str = ""
     home_city: str = ""
     craigslist_site: str = ""
@@ -423,6 +427,7 @@ def create_app(
         out = {
             "id": u.id,
             "username": u.username,
+            "email": getattr(u, "email", None),
             "display_name": u.display_name,
             "is_admin": u.is_admin,
             "home_postal": u.home_postal,
@@ -453,8 +458,18 @@ def create_app(
             path="/",
         )
 
+    def _verified_cf_email(request: Request) -> Optional[str]:
+        jwt_token = (
+            request.headers.get("cf-access-jwt-assertion")
+            or request.cookies.get("CF_Authorization")
+            or ""
+        ).strip()
+        if not jwt_token:
+            return None
+        return verify_cf_access_jwt(jwt_token, cfg)
+
     def _resolve_caller(request: Request, session) -> tuple[Optional[User], bool, str]:
-        """Resolve caller via Bearer/X-Api-Key, session cookie, or local default."""
+        """Resolve caller via Bearer/X-Api-Key, Cloudflare Access JWT, session cookie, or local default."""
         auth = request.headers.get("authorization") or ""
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         header_key = (request.headers.get("x-api-key") or "").strip()
@@ -466,6 +481,21 @@ def create_app(
             if u:
                 return u, True, "token"
             return None, False, "invalid_token"
+
+        cf_email = _verified_cf_email(request)
+        if cf_email:
+            path = request.url.path
+            # Avoid auto-provisioning a placeholder user on invite onboarding routes
+            if path.startswith(("/invite/", "/api/invites/")):
+                existing_cf = session.scalar(
+                    select(User).where(func.lower(User.email) == cf_email)
+                )
+                if existing_cf:
+                    return existing_cf, True, "cf_access"
+            else:
+                cf_user = resolve_or_provision_cf_user(session, cf_email, cfg)
+                if cf_user:
+                    return cf_user, True, "cf_access"
 
         cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
         if cookie_val:
@@ -788,7 +818,8 @@ def create_app(
             return {"revoked": invite_id}
 
     @app.get("/api/invites/{raw_token}")
-    def preview_invite(raw_token: str) -> dict:
+    def preview_invite(raw_token: str, request: Request) -> dict:
+        sso_email = _verified_cf_email(request)
         with get_session() as session:
             invite = find_valid_invite(session, raw_token)
             if not invite:
@@ -799,6 +830,7 @@ def create_app(
                 "role_is_admin": invite.role_is_admin,
                 "remaining_uses": max(0, invite.max_uses - invite.uses_count),
                 "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
+                "sso_email": sso_email,
             }
 
     @app.get("/api/geo/lookup")
@@ -813,6 +845,11 @@ def create_app(
         uname = body.username.strip().lower().replace(" ", "_")
         if not uname or len(uname) < 2:
             raise HTTPException(status_code=400, detail="Username must be at least 2 characters")
+        sso_email = _verified_cf_email(request)
+        if not sso_email and len(body.password) < 8:
+            raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+        if body.password and len(body.password) < 8:
+            raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
         clean_postal = body.home_postal.strip()
         clean_city = body.home_city.strip()
         coords = await geocode_postal(clean_postal) if clean_postal else None
@@ -831,10 +868,14 @@ def create_app(
             if session.scalar(select(User).where(User.username == uname)):
                 raise HTTPException(status_code=409, detail="Username already exists")
 
+            email_bind = None
+            if sso_email and not session.scalar(select(User).where(func.lower(User.email) == sso_email)):
+                email_bind = sso_email
             u = User(
                 username=uname,
+                email=email_bind,
                 display_name=body.display_name.strip(),
-                password_hash=hash_password(body.password),
+                password_hash=hash_password(body.password) if body.password else "",
                 api_token=f"argos_{secrets.token_urlsafe(24)}",
                 is_admin=bool(invite.role_is_admin),
                 home_postal=clean_postal,
@@ -940,8 +981,10 @@ def create_app(
         with get_session() as session:
             if session.scalar(select(User).where(User.username == uname)):
                 raise HTTPException(status_code=409, detail="Username already exists")
+            clean_email = body.email.strip().lower() if body.email else None
             u = User(
                 username=uname,
+                email=clean_email,
                 display_name=body.display_name.strip(),
                 password_hash=hash_password(body.password),
                 api_token=f"argos_{secrets.token_urlsafe(24)}",
@@ -964,6 +1007,9 @@ def create_app(
         if caller_uid is not None and not caller_admin and caller_uid != user_id:
             raise HTTPException(status_code=403, detail="Cannot edit another user's profile")
         updates = body.model_dump(exclude_unset=True)
+        if "email" in updates:
+            em = (updates["email"] or "").strip().lower()
+            updates["email"] = em or None
         if "default_wishlist_visibility" in updates:
             vis = str(updates["default_wishlist_visibility"] or "private").strip().lower()
             if vis not in VALID_WISHLIST_VISIBILITIES:

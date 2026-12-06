@@ -94,6 +94,9 @@ def ensure_schema_migrations(engine: Engine) -> None:
             statements.append(
                 "ALTER TABLE users ADD COLUMN default_wishlist_visibility VARCHAR(32) NOT NULL DEFAULT 'private'"
             )
+        if "email" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN email VARCHAR(255)")
+            statements.append("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)")
         if "home_city" not in ucols:
             statements.append("ALTER TABLE users ADD COLUMN home_city VARCHAR(120) NOT NULL DEFAULT ''")
         if "locale_configured" not in ucols:

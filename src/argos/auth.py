@@ -8,7 +8,7 @@ import json
 import secrets
 from typing import Iterable, List, Optional, Set, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from argos.config import Settings
@@ -315,3 +315,108 @@ def serialize_anonymous_claim_for_viewer(
         "claimed_by_me": bool(claim is not None and claim.claimed_by_user_id == viewer_user_id),
         "claimed_at": claim.claimed_at.isoformat() if (claim and claim.claimed_at) else None,
     }
+
+
+_CF_JWKS_CLIENTS: dict[str, object] = {}
+
+
+def _get_cf_jwks_client(certs_url: str):
+    import jwt
+
+    client = _CF_JWKS_CLIENTS.get(certs_url)
+    if client is None:
+        client = jwt.PyJWKClient(certs_url, cache_jwk_set=True, lifespan=3600)
+        _CF_JWKS_CLIENTS[certs_url] = client
+    return client
+
+
+def verify_cf_access_jwt(
+    token: str, settings: Settings, jwks_client: Optional[object] = None
+) -> Optional[str]:
+    """Verify Cloudflare Access RS256 JWT and return normalized lowercase email, or None."""
+    raw = (token or "").strip()
+    team = (settings.cf_access_team_domain or "").strip().removeprefix("https://").removeprefix("http://").rstrip("/")
+    aud = (settings.cf_access_aud or "").strip()
+    if not raw or not team or not aud:
+        return None
+    try:
+        import jwt
+
+        issuer = f"https://{team}"
+        certs_url = f"{issuer}/cdn-cgi/access/certs"
+        client = jwks_client if jwks_client is not None else _get_cf_jwks_client(certs_url)
+        signing_key = client.get_signing_key_from_jwt(raw)
+        payload = jwt.decode(
+            raw,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=aud,
+            issuer=issuer,
+        )
+        email = str(payload.get("email") or "").strip().lower()
+        return email or None
+    except Exception:
+        return None
+
+
+def _unique_username_from_email(session: Session, email: str) -> str:
+    local = email.split("@", 1)[0].lower()
+    base = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in local).strip("_")[:48] or "member"
+    if len(base) < 2:
+        base = f"{base}_user"
+    candidate = base
+    suffix = 2
+    while session.scalar(select(User).where(User.username == candidate)) is not None:
+        candidate = f"{base[:42]}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def resolve_or_provision_cf_user(
+    session: Session, verified_email: str, settings: Settings
+) -> Optional[User]:
+    """Resolve an Argos User matching verified Cloudflare Access email, or auto-provision."""
+    clean_email = verified_email.strip().lower()
+    if not clean_email:
+        return None
+
+    user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
+    if user:
+        return user
+
+    admin_emails = {
+        e.strip().lower()
+        for e in (settings.cf_access_admin_emails or "").split(",")
+        if e.strip()
+    }
+    if clean_email in admin_emails:
+        admin = session.scalars(
+            select(User).where(User.is_admin.is_(True)).order_by(User.id.asc())
+        ).first()
+        if admin:
+            if not admin.email:
+                admin.email = clean_email
+                session.flush()
+            return admin
+
+    if not settings.cf_access_auto_provision:
+        return None
+
+    uname = _unique_username_from_email(session, clean_email)
+    disp = " ".join(w.capitalize() for w in uname.replace("_", " ").replace("-", " ").split()) or uname
+    new_user = User(
+        username=uname,
+        email=clean_email,
+        display_name=disp[:120],
+        password_hash="",
+        api_token=f"argos_{secrets.token_urlsafe(24)}",
+        is_admin=clean_email in admin_emails,
+        home_postal="",
+        home_city="",
+        craigslist_site="",
+        facebook_city_slug="",
+        locale_configured=False,
+    )
+    session.add(new_user)
+    session.flush()
+    return new_user

@@ -25,6 +25,8 @@ dependencies = [
     "playwright>=1.48.0",
     "patchright>=1.49.0",
     "curl-cffi>=0.7.0",
+    "PyJWT>=2.9.0",
+    "cryptography>=43.0.0",
 ]
 
 [project.optional-dependencies]

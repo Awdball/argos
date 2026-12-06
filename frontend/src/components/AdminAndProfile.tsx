@@ -136,6 +136,12 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
       {user ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
           <form onSubmit={saveProfile}>
+            {user.email || auth.auth_method === "cf_access" ? (
+              <p style={{ marginTop: 0, fontSize: "0.86rem", color: "var(--text-muted)" }}>
+                Cloudflare SSO Email: <strong>{user.email || "Active session"}</strong>
+                {auth.auth_method === "cf_access" ? " · Signed in via Cloudflare Access" : ""}
+              </p>
+            ) : null}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.75rem" }}>
               <div className="field">
                 <label htmlFor="prof-name">Display name</label>
@@ -324,6 +330,10 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
       <div className="panel">
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>
+        <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
+          Add each person&apos;s email to your Cloudflare Access &ldquo;Allow Argos Users&rdquo;
+          policy so they pass the edge gate and sign straight into Argos via SSO.
+        </p>
         <form onSubmit={createInvite} style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
           <div className="field" style={{ marginBottom: 0, flex: "1 1 220px" }}>
             <label htmlFor="inv-lbl">Note / Recipient (optional)</label>

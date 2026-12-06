@@ -213,6 +213,7 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [ssoEmail, setSsoEmail] = useState<string | null>(null);
   const [postal, setPostal] = useState("");
   const [homeCity, setHomeCity] = useState("");
   const [marketSlug, setMarketSlug] = useState("");
@@ -224,9 +225,10 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    apiJson<{ valid: boolean; label: string }>(`/api/invites/${encodeURIComponent(token)}`)
+    apiJson<{ valid: boolean; label: string; sso_email?: string | null }>(`/api/invites/${encodeURIComponent(token)}`)
       .then((res) => {
         setInviteLabel(res.label);
+        if (res.sso_email) setSsoEmail(res.sso_email);
       })
       .catch((err) => {
         setInvalidReason(err instanceof Error ? err.message : "Invite link is invalid or expired");
@@ -269,8 +271,12 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
       setError("Enter a display name.");
       return;
     }
-    if (password.length < 8) {
+    if (!ssoEmail && password.length < 8) {
       setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password && password.length < 8) {
+      setError("If setting an optional LAN password, use at least 8 characters.");
       return;
     }
     setStep(2);
@@ -396,6 +402,11 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
         {step === 1 ? (
           <form onSubmit={handleNextStep}>
             <h1 style={{ marginTop: 0, fontSize: "1.3rem" }}>Create your Argos account</h1>
+            {ssoEmail ? (
+              <p style={{ color: "var(--teal)", fontSize: "0.86rem", marginTop: 0 }}>
+                Verified via Cloudflare SSO ({ssoEmail}). No second login required on the web.
+              </p>
+            ) : null}
             <div className="field">
               <label htmlFor="inv-username">Username</label>
               <input
@@ -428,7 +439,9 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
 
             <div className="field">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <label htmlFor="inv-password">Password (min 8 characters)</label>
+                <label htmlFor="inv-password">
+                  {ssoEmail ? "LAN Password (optional)" : "Password (min 8 characters)"}
+                </label>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -442,9 +455,10 @@ export function InviteOnboardingView({ token, onComplete }: InviteOnboardingView
                 id="inv-password"
                 name="password"
                 type={showPw ? "text" : "password"}
-                required
+                required={!ssoEmail}
                 minLength={8}
                 autoComplete="new-password"
+                placeholder={ssoEmail ? "Optional (for LAN access only)" : ""}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 data-error="inv-pw-err"

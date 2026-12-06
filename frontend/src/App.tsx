@@ -438,7 +438,11 @@ export function App() {
             <button type="button" className="btn btn-sm" onClick={() => setProfileOpen(true)}>
               Account
             </button>
-            {auth.require_auth ? (
+            {auth.auth_method === "cf_access" ? (
+              <a href="/cdn-cgi/access/logout" className="btn btn-sm">
+                Sign out (CF)
+              </a>
+            ) : auth.require_auth ? (
               <button type="button" className="btn btn-sm" onClick={() => void logout()}>
                 Sign out
               </button>
