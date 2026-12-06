@@ -1,3 +1,3 @@
-"""Argos universal deal-hunting intelligence framework."""
+"""Argos package."""
 
-__version__ = "0.4.4"
+__version__ = "2.0.0"

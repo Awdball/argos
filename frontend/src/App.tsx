@@ -1,0 +1,697 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { AdminView, ProfileDialog } from "./components/AdminAndProfile";
+import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
+import { WatchDetailDialog } from "./components/WatchDetailDialog";
+import { WishlistsView } from "./components/WishlistsView";
+import { apiJson, formatMoney, safeHref } from "./lib/api";
+import type { AuthState, DashboardPayload, WatchItemView, WishlistVisibility } from "./types";
+
+type PageKey = "watches" | "deals" | "wishlists" | "admin";
+
+interface BootstrapData {
+  authenticated?: boolean;
+  require_auth?: boolean;
+  user?: AuthState["user"];
+  dashboard?: DashboardPayload;
+}
+
+function readBootstrap(): BootstrapData {
+  try {
+    const el = document.getElementById("argos-bootstrap");
+    if (el?.textContent) return JSON.parse(el.textContent) as BootstrapData;
+  } catch {
+    // ignore malformed bootstrap
+  }
+  return {};
+}
+
+function routePathForPage(p: PageKey): string {
+  if (p === "watches") return "/";
+  return `/${p}`;
+}
+
+function pageFromLocation(): { page: PageKey; inviteToken?: string; resetToken?: string } {
+  const path = window.location.pathname;
+  if (path.startsWith("/invite/")) {
+    return { page: "watches", inviteToken: path.slice("/invite/".length) };
+  }
+  if (path.startsWith("/reset/")) {
+    return { page: "watches", resetToken: path.slice("/reset/".length) };
+  }
+  if (path.startsWith("/wishlists")) return { page: "wishlists" };
+  if (path.startsWith("/deals")) return { page: "deals" };
+  if (path.startsWith("/admin")) return { page: "admin" };
+  return { page: "watches" };
+}
+
+export function App() {
+  const initialBoot = useMemo(() => readBootstrap(), []);
+  const loc = useMemo(() => pageFromLocation(), []);
+
+  const [auth, setAuth] = useState<AuthState>({
+    authenticated: Boolean(initialBoot.authenticated),
+    require_auth: Boolean(initialBoot.require_auth),
+    auth_method: "bootstrap",
+    user: initialBoot.user || null,
+    remaining_recovery_codes: 0,
+  });
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(initialBoot.dashboard || null);
+  const [page, setPage] = useState<PageKey>(loc.page);
+  const [inviteToken, setInviteToken] = useState<string | undefined>(loc.inviteToken);
+  const [resetToken, setResetToken] = useState<string | undefined>(loc.resetToken);
+  const [filterText, setFilterText] = useState("");
+  const [ownerFilter, setOwnerFilter] = useState<"mine" | "all">("mine");
+  const [selectedItem, setSelectedItem] = useState<{ item: WatchItemView; wishlistReadOnly: boolean } | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Quick Add state
+  const [quickInput, setQuickInput] = useState("");
+  const [quickMaxPrice, setQuickMaxPrice] = useState("");
+  const [quickHot, setQuickHot] = useState(false);
+  const [quickWishlist, setQuickWishlist] = useState(false);
+  const [quickWlVis, setQuickWlVis] = useState<WishlistVisibility>("circle");
+  const [adding, setAdding] = useState(false);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const authState = await apiJson<AuthState>("/api/auth/me");
+      setAuth(authState);
+      if (authState.authenticated || !authState.require_auth) {
+        const dash = await apiJson<DashboardPayload>("/api/dashboard");
+        setDashboard(dash);
+        setRefreshTick((n) => n + 1);
+      } else {
+        setDashboard(null);
+      }
+    } catch {
+      // auth check handles login fallback
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (!auth.authenticated && auth.require_auth) return;
+    const es = new EventSource("/api/events");
+    es.addEventListener("sync", () => {
+      void loadAll();
+    });
+    return () => es.close();
+  }, [auth.authenticated, auth.require_auth, loadAll]);
+
+  // Sync aria-invalid after blur/input/invalid for assistive technologies
+  useEffect(() => {
+    const syncEl = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)) {
+        return;
+      }
+      const isInvalid = el.matches(":user-invalid");
+      el.setAttribute("aria-invalid", isInvalid ? "true" : "false");
+    };
+    const onBlur = (e: Event) => syncEl(e.target);
+    const onInvalid = (e: Event) => syncEl(e.target);
+    const onInput = (e: Event) => {
+      if (e.target instanceof HTMLElement && e.target.hasAttribute("aria-invalid")) {
+        syncEl(e.target);
+      }
+    };
+    document.addEventListener("blur", onBlur, true);
+    document.addEventListener("invalid", onInvalid, true);
+    document.addEventListener("input", onInput);
+    return () => {
+      document.removeEventListener("blur", onBlur, true);
+      document.removeEventListener("invalid", onInvalid, true);
+      document.removeEventListener("input", onInput);
+    };
+  }, []);
+
+  function navigate(next: PageKey) {
+    setPage(next);
+    window.history.pushState({}, "", routePathForPage(next));
+  }
+
+  async function handleQuickAdd(e: FormEvent) {
+    e.preventDefault();
+    const raw = quickInput.trim();
+    if (!raw) return;
+    setAdding(true);
+    const isUrl = /^https?:\/\//i.test(raw);
+    try {
+      await apiJson<WatchItemView>("/api/items/induct", {
+        method: "POST",
+        body: JSON.stringify({
+          raw_request: raw,
+          watch_mode: isUrl ? "in_stock" : "deal",
+          watch_url: isUrl ? raw : "",
+          max_price_usd: quickMaxPrice ? Number(quickMaxPrice) : undefined,
+          is_hot: quickHot,
+          auto_activate: true,
+          async_research: true,
+          is_wishlisted: quickWishlist,
+          wishlist_visibility: quickWlVis,
+        }),
+      });
+      setQuickInput("");
+      setQuickMaxPrice("");
+      setQuickHot(false);
+      setQuickWishlist(false);
+      notify("Added! Researching prices and availability in background...");
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not add watch item");
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  async function handleListingFeedback(listingId: number, action: string) {
+    // Optimistically remove feedbacked listing from view right away
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) => ({
+          ...it,
+          viable_secondhand_deals: it.viable_secondhand_deals.filter((d) => d.id !== listingId),
+        })),
+        all_secondhand_deals: prev.all_secondhand_deals.filter((d) => d.id !== listingId),
+      };
+    });
+    try {
+      await apiJson(`/api/listings/${listingId}/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      notify(`Saved feedback (${action.replace("_", " ")}).`);
+      void loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Feedback failed");
+      void loadAll();
+    }
+  }
+
+  async function logout() {
+    await apiJson("/api/auth/logout", { method: "POST" });
+    setDashboard(null);
+    await loadAll();
+  }
+
+  if (inviteToken) {
+    return (
+      <InviteOnboardingView
+        token={inviteToken}
+        onComplete={() => {
+          setInviteToken(undefined);
+          window.history.replaceState({}, "", "/");
+          void loadAll();
+        }}
+      />
+    );
+  }
+
+  if (resetToken) {
+    return (
+      <ResetPasswordView
+        token={resetToken}
+        onComplete={() => {
+          setResetToken(undefined);
+          window.history.replaceState({}, "", "/");
+          void loadAll();
+        }}
+      />
+    );
+  }
+
+  if (!auth.authenticated && auth.require_auth) {
+    return <SignInView onAuthenticated={() => void loadAll()} />;
+  }
+
+  const visibleItems = (dashboard?.items || []).filter((it) => {
+    if (ownerFilter === "mine" && auth.user && it.user_id !== auth.user.id) return false;
+    if (filterText.trim()) {
+      const q = filterText.trim().toLowerCase();
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        it.raw_request.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const activeSelected = selectedItem
+    ? selectedItem.wishlistReadOnly
+      ? selectedItem.item
+      : dashboard?.items.find((x) => x.id === selectedItem.item.id) || selectedItem.item
+    : null;
+
+  return (
+    <>
+      <header className="site-header">
+        <div className="header-inner">
+          <a
+            href="/"
+            className="brand"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("watches");
+            }}
+          >
+            <span className="brand-mark">Argos</span>
+            <span className="brand-sub">
+              {auth.user ? `@${auth.user.username}` : "Deal & Wishlist Watch"}
+            </span>
+          </a>
+
+          <nav className="nav-links" aria-label="Main">
+            <button
+              type="button"
+              className="nav-btn"
+              aria-current={page === "watches" ? "page" : undefined}
+              onClick={() => navigate("watches")}
+            >
+              My Watches
+            </button>
+            <button
+              type="button"
+              className="nav-btn"
+              aria-current={page === "deals" ? "page" : undefined}
+              onClick={() => navigate("deals")}
+            >
+              Deals Feed
+            </button>
+            <button
+              type="button"
+              className="nav-btn"
+              aria-current={page === "wishlists" ? "page" : undefined}
+              onClick={() => navigate("wishlists")}
+            >
+              Wishlists
+            </button>
+            {auth.user?.is_admin ? (
+              <button
+                type="button"
+                className="nav-btn"
+                aria-current={page === "admin" ? "page" : undefined}
+                onClick={() => navigate("admin")}
+              >
+                Admin
+              </button>
+            ) : null}
+          </nav>
+
+          <div className="header-actions">
+            <button type="button" className="btn btn-sm" onClick={() => setProfileOpen(true)}>
+              Account
+            </button>
+            {auth.require_auth ? (
+              <button type="button" className="btn btn-sm" onClick={() => void logout()}>
+                Sign out
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      <main className="main-container">
+        {page === "watches" ? (
+          <>
+            <section className="panel quick-add-bar" aria-label="Add item to watch">
+              <form onSubmit={handleQuickAdd}>
+                <div className="quick-add-row">
+                  <input
+                    type="text"
+                    aria-label="Product name or direct URL to watch"
+                    placeholder="What are you watching? Paste a product URL for In-Stock alert, or describe an item..."
+                    value={quickInput}
+                    onChange={(e) => setQuickInput(e.target.value)}
+                    required
+                  />
+                  <button type="submit" className="btn btn-primary" disabled={adding}>
+                    {adding ? "Adding..." : /^https?:\/\//i.test(quickInput.trim()) ? "Watch In-Stock" : "Add Watch"}
+                  </button>
+                </div>
+
+                <div className="quick-add-options">
+                  <div className="inline-field">
+                    <label htmlFor="qa-max">Target Price ($)</label>
+                    <input
+                      id="qa-max"
+                      type="number"
+                      step="0.01"
+                      placeholder="Auto"
+                      style={{ width: "96px" }}
+                      value={quickMaxPrice}
+                      onChange={(e) => setQuickMaxPrice(e.target.value)}
+                    />
+                  </div>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={quickHot} onChange={(e) => setQuickHot(e.target.checked)} />
+                    Hot priority
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={quickWishlist}
+                      onChange={(e) => setQuickWishlist(e.target.checked)}
+                    />
+                    Add to Wishlist
+                  </label>
+                  {quickWishlist ? (
+                    <div className="inline-field">
+                      <label htmlFor="qa-vis">Share with</label>
+                      <select
+                        id="qa-vis"
+                        value={quickWlVis}
+                        onChange={(e) => setQuickWlVis(e.target.value as WishlistVisibility)}
+                      >
+                        <option value="circle">My Circle</option>
+                        <option value="all_users">Everyone</option>
+                        <option value="private">Private</option>
+                      </select>
+                    </div>
+                  ) : null}
+                </div>
+              </form>
+            </section>
+
+            <div className="toolbar">
+              <search>
+                <input
+                  type="search"
+                  aria-label="Filter watches"
+                  placeholder="Filter watches..."
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                  style={{ minHeight: "38px", width: "min(280px, 100%)" }}
+                />
+              </search>
+
+              <div className="toolbar-group">
+                {(dashboard?.users.length || 0) > 1 ? (
+                  <div className="inline-field">
+                    <label htmlFor="owner-scope">Scope:</label>
+                    <select
+                      id="owner-scope"
+                      value={ownerFilter}
+                      onChange={(e) => setOwnerFilter(e.target.value as "mine" | "all")}
+                    >
+                      <option value="mine">My Watches</option>
+                      <option value="all">All Family Watches</option>
+                    </select>
+                  </div>
+                ) : null}
+                <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>
+                  {visibleItems.length} watch{visibleItems.length === 1 ? "" : "es"}
+                </span>
+              </div>
+            </div>
+
+            {visibleItems.length === 0 ? (
+              <div className="panel">
+                <p style={{ margin: 0, color: "var(--text-muted)" }}>
+                  No watches match this filter. Paste a URL or type an item above to start monitoring.
+                </p>
+              </div>
+            ) : (
+              <div className="watch-grid">
+                {visibleItems.map((item, idx) => {
+                  const topDeal = item.viable_secondhand_deals[0];
+                  const topDealHref = topDeal ? safeHref(topDeal.url) : undefined;
+                  const stockHref = item.watch_mode === "in_stock" ? safeHref(item.watch_url) : undefined;
+                  return (
+                    <article key={item.id} className="watch-card">
+                      <div className="watch-card-top">
+                        <img
+                          src={item.image_endpoint}
+                          alt=""
+                          className="watch-thumb"
+                          fetchPriority={idx < 2 ? "high" : undefined}
+                          loading={idx < 2 ? undefined : "lazy"}
+                        />
+                        <div>
+                          <h2 className="watch-title">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedItem({ item, wishlistReadOnly: false })}
+                            >
+                              {item.name}
+                            </button>
+                          </h2>
+                          <div className="badge-row">
+                            {item.research_status !== "ready" ? (
+                              <span className="badge badge-accent">
+                                {item.research_status === "failed" ? "Research failed" : "Researching..."}
+                              </span>
+                            ) : null}
+                            {item.is_hot ? <span className="badge badge-accent">Hot</span> : null}
+                            {item.watch_mode === "in_stock" ? (
+                              <span
+                                className={`badge ${
+                                  item.last_stock_state === "in_stock" ? "badge-teal" : ""
+                                }`}
+                              >
+                                {item.last_stock_state === "in_stock"
+                                  ? "In Stock"
+                                  : item.last_stock_state === "out_of_stock"
+                                  ? "Out of Stock"
+                                  : "Stock Watch"}
+                              </span>
+                            ) : null}
+                            {item.is_wishlisted ? <span className="badge">Wishlist</span> : null}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="price-strip">
+                        <div>
+                          <span className="price-cell-label">Retail Baseline</span>
+                          <span className="price-cell-val">{formatMoney(item.retail_baseline_usd)}</span>
+                        </div>
+                        <div>
+                          <span className="price-cell-label">Best Observed</span>
+                          <span className="price-cell-val">
+                            {formatMoney(item.best_retail?.price_usd ?? topDeal?.landed_cost_usd)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="price-cell-label">Target</span>
+                          <span className="price-cell-val">
+                            {formatMoney(item.used_deal_target_usd ?? item.new_deal_target_usd)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="watch-card-body">
+                        {item.watch_mode === "in_stock" && stockHref ? (
+                          <div className="deal-preview">
+                            <div className="deal-preview-head">
+                              <span>Product page monitor</span>
+                              <a href={stockHref} target="_blank" rel="noreferrer noopener">
+                                Open page &rarr;
+                              </a>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        {topDeal ? (
+                          <div className="deal-preview">
+                            <div className="deal-preview-head">
+                              <span>
+                                {topDeal.provider_display || topDeal.provider}
+                                {topDeal.meets_target ? " · At target" : ""}
+                              </span>
+                              <strong className="num">{formatMoney(topDeal.landed_cost_usd)}</strong>
+                            </div>
+                            {topDealHref ? (
+                              <a href={topDealHref} target="_blank" rel="noreferrer noopener">
+                                {topDeal.title}
+                              </a>
+                            ) : (
+                              <span>{topDeal.title}</span>
+                            )}
+                            <div className="feedback-strip">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-teal"
+                                onClick={() => void handleListingFeedback(topDeal.id, "great_deal")}
+                              >
+                                Great deal
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleListingFeedback(topDeal.id, "too_expensive")}
+                              >
+                                Too high
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleListingFeedback(topDeal.id, "wrong_item")}
+                              >
+                                Wrong item
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <span style={{ color: "var(--text-muted)", fontSize: "0.83rem" }}>
+                            {item.research_status === "ready"
+                              ? `Watching ${item.retailer_matrix.length} retailer benchmark${
+                                  item.retailer_matrix.length === 1 ? "" : "s"
+                                }`
+                              : item.induction_summary}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="watch-card-actions">
+                        <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                          {item.viable_secondhand_deals.length} active deal
+                          {item.viable_secondhand_deals.length === 1 ? "" : "s"}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setSelectedItem({ item, wishlistReadOnly: false })}
+                        >
+                          Inspect
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : null}
+
+        {page === "deals" && dashboard ? (
+          <section>
+            <h1 style={{ fontSize: "1.25rem", marginTop: 0 }}>Best Active Deals Across Watches</h1>
+            {dashboard.all_secondhand_deals.length === 0 ? (
+              <div className="panel">No active deals right now.</div>
+            ) : (
+              <div className="watch-grid">
+                {dashboard.all_secondhand_deals.map((deal) => {
+                  const href = safeHref(deal.url);
+                  return (
+                    <article key={deal.id} className="watch-card">
+                      <div className="watch-card-body" style={{ borderBlockStart: "none" }}>
+                        <div className="deal-preview-head">
+                          <span className="badge">{deal.provider_display || deal.provider}</span>
+                          <strong className="num" style={{ fontSize: "1.05rem" }}>
+                            {formatMoney(deal.landed_cost_usd)}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>{deal.watch_name}</div>
+                          {href ? (
+                            <a href={href} target="_blank" rel="noreferrer noopener" style={{ fontWeight: 600 }}>
+                              {deal.title}
+                            </a>
+                          ) : (
+                            <strong>{deal.title}</strong>
+                          )}
+                        </div>
+                        <div className="feedback-strip">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-teal"
+                            onClick={() => void handleListingFeedback(deal.id, "great_deal")}
+                          >
+                            Great deal
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void handleListingFeedback(deal.id, "too_expensive")}
+                          >
+                            Too high
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void handleListingFeedback(deal.id, "wrong_item")}
+                          >
+                            Wrong item
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void handleListingFeedback(deal.id, "bought")}
+                          >
+                            Bought
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        {page === "wishlists" ? (
+          <WishlistsView
+            refreshSignal={refreshTick}
+            notify={notify}
+            onOpenItem={(item) =>
+              setSelectedItem({
+                item,
+                wishlistReadOnly: Boolean(auth.user && item.user_id !== auth.user.id),
+              })
+            }
+          />
+        ) : null}
+
+        {page === "admin" && auth.user?.is_admin && dashboard ? (
+          <AdminView dashboard={dashboard} onRefresh={() => void loadAll()} notify={notify} />
+        ) : null}
+      </main>
+
+      <WatchDetailDialog
+        item={activeSelected}
+        users={dashboard?.users || []}
+        currentUserId={auth.user?.id}
+        readOnlyWishlistMode={Boolean(selectedItem?.wishlistReadOnly)}
+        onClose={() => setSelectedItem(null)}
+        onUpdated={() => void loadAll()}
+        onListingFeedback={handleListingFeedback}
+        notify={notify}
+      />
+
+      <ProfileDialog
+        open={profileOpen}
+        auth={auth}
+        onClose={() => setProfileOpen(false)}
+        onSaved={() => void loadAll()}
+        notify={notify}
+      />
+
+      <div aria-live="polite" className="visually-hidden">
+        {toast}
+      </div>
+      {toast ? (
+        <div role="status" className="toast-banner">
+          {toast}
+        </div>
+      ) : null}
+    </>
+  );
+}

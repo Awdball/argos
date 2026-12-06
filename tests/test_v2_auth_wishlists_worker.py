@@ -1,0 +1,286 @@
+"""Comprehensive tests for Argos v2: invites, email-free recovery, wishlists, anti-spoiler claims, extension clip, and background research."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from argos.api import create_app
+from argos.config import Settings
+from argos.db import get_session, init_db
+from argos.models import PriceBenchmark, User, WatchItem
+from argos.scheduler import SchedulerService
+
+
+def _make_auth_client(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'v2_auth.db'}"
+    init_db(db_url)
+    cfg = Settings(
+        database_url=db_url,
+        enable_telegram=False,
+        enable_scheduler=False,
+        argos_require_auth=True,
+    )
+    app = create_app(settings=cfg, enable_background=False)
+    return app, cfg
+
+
+def test_require_auth_invite_recovery_and_admin_reset(tmp_path, monkeypatch):
+    async def fake_geocode(postal: str):
+        return 33.2, -97.0
+
+    monkeypatch.setattr("argos.api.geocode_postal", fake_geocode)
+    app, _cfg = _make_auth_client(tmp_path)
+
+    with TestClient(app) as admin_client:
+        # Unauthenticated requests cannot read protected APIs or leak items in SPA bootstrap
+        assert admin_client.get("/api/dashboard").status_code == 401
+        assert admin_client.get("/api/items").status_code == 401
+        html = admin_client.get("/").text
+        assert '"authenticated": false' in html
+        assert '"dashboard"' not in html
+
+        # Sign in as seeded admin (reed has blank initial password; set password first via login)
+        with get_session() as s:
+            reed = s.query(User).filter_by(username="reed").one()
+            reed_token = reed.api_token
+
+        r_login = admin_client.post("/api/auth/login", json={"api_token": reed_token})
+        assert r_login.status_code == 200
+        assert admin_client.get("/api/auth/me").json()["authenticated"] is True
+
+        # Admin issues an invite link
+        r_inv = admin_client.post(
+            "/api/invites",
+            json={"label": "Sarah", "max_uses": 1, "expires_hours": 24},
+        )
+        assert r_inv.status_code == 200
+        raw_inv = r_inv.json()["raw_token"]
+
+        # Friend opens invite in separate browser client
+        with TestClient(app) as sarah_client:
+            r_prev = sarah_client.get(f"/api/invites/{raw_inv}")
+            assert r_prev.status_code == 200
+            assert r_prev.json()["label"] == "Sarah"
+
+            r_acc = sarah_client.post(
+                f"/api/invites/{raw_inv}/accept",
+                json={
+                    "username": "sarah",
+                    "display_name": "Sarah",
+                    "password": "StrongPassword123!",
+                    "home_postal": "78701",
+                },
+            )
+            assert r_acc.status_code == 200
+            acc_body = r_acc.json()
+            assert acc_body["user"]["username"] == "sarah"
+            assert acc_body["user"]["is_admin"] is False
+            codes = acc_body["recovery_codes"]
+            assert len(codes) == 8
+
+            # Single-use invite cannot be reused
+            assert sarah_client.get(f"/api/invites/{raw_inv}").status_code == 404
+
+            # Sign out and recover password using one recovery code (no email!)
+            sarah_client.post("/api/auth/logout")
+            assert sarah_client.get("/api/items").status_code == 401
+
+            r_rec = sarah_client.post(
+                "/api/auth/recover",
+                json={
+                    "username": "sarah",
+                    "recovery_code": codes[0],
+                    "new_password": "NewPassword456!",
+                },
+            )
+            assert r_rec.status_code == 200
+            assert r_rec.json()["remaining_recovery_codes"] == 7
+
+            # Used recovery code is burned and rejected on replay
+            sarah_client.post("/api/auth/logout")
+            r_replay = sarah_client.post(
+                "/api/auth/recover",
+                json={
+                    "username": "sarah",
+                    "recovery_code": codes[0],
+                    "new_password": "OtherPassword789!",
+                },
+            )
+            assert r_replay.status_code == 401
+
+            # New password works
+            r_pw_ok = sarah_client.post(
+                "/api/auth/login",
+                json={"username": "sarah", "password": "NewPassword456!"},
+            )
+            assert r_pw_ok.status_code == 200
+
+            # Admin issues 15-min password reset link as fallback
+            sarah_id = acc_body["user"]["id"]
+            r_rst = admin_client.post(f"/api/users/{sarah_id}/reset-link")
+            assert r_rst.status_code == 200
+            raw_rst = r_rst.json()["raw_token"]
+
+            assert sarah_client.get(f"/api/password-reset/{raw_rst}").status_code == 200
+            r_conf = sarah_client.post(
+                f"/api/password-reset/{raw_rst}",
+                json={"new_password": "AdminHelpedPassword99!", "regenerate_recovery_codes": False},
+            )
+            assert r_conf.status_code == 200
+            assert sarah_client.get(f"/api/password-reset/{raw_rst}").status_code == 404
+
+
+def test_wishlist_visibility_market_research_and_anti_spoiler_claims(tmp_path):
+    app, _cfg = _make_auth_client(tmp_path)
+
+    with get_session() as s:
+        alice = User(username="alice", display_name="Alice", api_token="tok_alice", default_wishlist_visibility="circle")
+        bob = User(username="bob", display_name="Bob", api_token="tok_bob")
+        charlie = User(username="charlie", display_name="Charlie", api_token="tok_charlie")
+        s.add_all([alice, bob, charlie])
+        s.flush()
+        alice_id, bob_id, charlie_id = alice.id, bob.id, charlie.id
+
+    with TestClient(app) as client:
+        h_alice = {"Authorization": "Bearer tok_alice"}
+        h_bob = {"Authorization": "Bearer tok_bob"}
+        h_charlie = {"Authorization": "Bearer tok_charlie"}
+
+        # Alice adds Bob (not Charlie) to her Wishlist Circle
+        r_circle = client.put(
+            "/api/wishlists/circle",
+            headers=h_alice,
+            json={"default_wishlist_visibility": "circle", "viewer_ids": [bob_id]},
+        )
+        assert r_circle.status_code == 200
+
+        # Alice inducts 3 wishlisted items: private, circle, all_users
+        def _induct(name: str, vis: str):
+            res = client.post(
+                "/api/items/induct",
+                headers=h_alice,
+                json={
+                    "raw_request": name,
+                    "auto_activate": True,
+                    "notify_telegram": False,
+                    "fetch_image": False,
+                    "is_wishlisted": True,
+                    "wishlist_visibility": vis,
+                    "wishlist_notes": f"Notes for {name}",
+                    "override_payload": {
+                        "name": name,
+                        "category": "tools",
+                        "retail_baseline_usd": 250.0,
+                        "new_deal_target_usd": 199.0,
+                        "used_deal_target_usd": 140.0,
+                    },
+                },
+            )
+            assert res.status_code == 200
+            return res.json()["id"]
+
+        priv_id = _induct("Private Gift", "private")
+        circle_id = _induct("Circle Espresso Grinder", "circle")
+        all_id = _induct("All Users Headlamp", "all_users")
+
+        # Add retail benchmark research to circle item
+        with get_session() as s:
+            s.add(
+                PriceBenchmark(
+                    watch_item_id=circle_id,
+                    source="amazon.com",
+                    market_type="new",
+                    price_usd=189.0,
+                    url="https://amazon.com/grinder",
+                    title="Grinder",
+                )
+            )
+
+        # Bob sees circle + all_users (NOT private) with recent market research!
+        wl_bob = client.get("/api/wishlists", headers=h_bob).json()
+        bob_item_ids = {it["id"]: it for g in wl_bob["shared"] for it in g["items"]}
+        assert priv_id not in bob_item_ids
+        assert circle_id in bob_item_ids and all_id in bob_item_ids
+        assert bob_item_ids[circle_id]["best_retail"]["price_usd"] == 189.0
+        assert bob_item_ids[circle_id]["claim"]["claim_status"] == "Available"
+
+        # Charlie sees ONLY all_users
+        wl_charlie = client.get("/api/wishlists", headers=h_charlie).json()
+        charlie_ids = {it["id"] for g in wl_charlie["shared"] for it in g["items"]}
+        assert charlie_ids == {all_id}
+
+        # Bob claims all_id anonymously
+        r_claim = client.post(f"/api/wishlists/items/{all_id}/claim", headers=h_bob, json={})
+        assert r_claim.status_code == 200
+        assert r_claim.json()["is_claimed"] is True
+        assert r_claim.json()["claimed_by_me"] is True
+
+        # Charlie sees "Already claimed" without knowing who claimed it, and cannot double-claim or unclaim
+        wl_charlie2 = client.get("/api/wishlists", headers=h_charlie).json()
+        charlie_all = wl_charlie2["shared"][0]["items"][0]
+        assert charlie_all["claim"]["is_claimed"] is True
+        assert charlie_all["claim"]["claim_status"] == "Already claimed"
+        assert charlie_all["claim"]["claimed_by_me"] is False
+        assert "bob" not in str(charlie_all["claim"]).lower()
+        assert client.post(f"/api/wishlists/items/{all_id}/claim", headers=h_charlie, json={}).status_code == 409
+        assert client.delete(f"/api/wishlists/items/{all_id}/claim", headers=h_charlie).status_code == 403
+
+        # Anti-spoiler check: Alice NEVER sees claim status anywhere
+        wl_alice = client.get("/api/wishlists", headers=h_alice).json()
+        assert wl_alice["shared"] == []
+        for it in wl_alice["mine"]:
+            assert "claim" not in it
+        alice_items = client.get("/api/items", headers=h_alice).json()
+        for it in alice_items:
+            assert "claim" not in it
+        assert client.post(f"/api/wishlists/items/{all_id}/claim", headers=h_alice, json={}).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_extension_clip_and_background_research_worker(tmp_path, monkeypatch):
+    app, cfg = _make_auth_client(tmp_path)
+    with get_session() as s:
+        u = s.query(User).filter_by(username="reed").one()
+        tok = u.api_token
+
+    async def fake_induct_item(*, existing_item_id=None, **kwargs):
+        with get_session() as s:
+            item = s.get(WatchItem, existing_item_id)
+            assert item is not None
+            item.retail_baseline_usd = 499.0
+            item.new_deal_target_usd = 425.0
+            item.research_status = "ready"
+            item.induction_summary = "Researched in background worker"
+        return existing_item_id
+
+    async def fake_scan(item_id, settings, alert_cb=None):
+        return {"item_id": item_id, "providers_run": 0}
+
+    monkeypatch.setattr("argos.inductor.induct_item", fake_induct_item)
+    monkeypatch.setattr("argos.scheduler.run_item_scan_now", fake_scan)
+
+    with TestClient(app) as client:
+        r_clip = client.post(
+            "/api/extension/clip",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "url": "https://example.com/product/widget-x",
+                "title": "Widget X",
+                "price_usd": 450.0,
+                "watch_mode": "in_stock",
+                "is_wishlisted": True,
+                "wishlist_visibility": "all_users",
+            },
+        )
+        assert r_clip.status_code == 200
+        clipped = r_clip.json()
+        assert clipped["research_status"] == "queued"
+        assert clipped["is_wishlisted"] is True
+
+        sched = SchedulerService(cfg)
+        done_ids = await sched.run_queued_research(limit=5)
+        assert done_ids == [clipped["id"]]
+
+        items = client.get("/api/items", headers={"Authorization": f"Bearer {tok}"}).json()
+        matched = next(i for i in items if i["id"] == clipped["id"])
+        assert matched["research_status"] == "ready"
+        assert matched["retail_baseline_usd"] == 499.0

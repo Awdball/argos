@@ -1,7 +1,7 @@
 ---
 schema: argos-agent-context/v1
 project: argos
-version: 0.4.4
+version: 2.0.0
 repository: https://github.com/Awdball/argos.git
 container_image: ghcr.io/awdball/argos:latest
 runtime: python >= 3.10 (docker: python:3.12-slim)
@@ -21,10 +21,10 @@ This document provides complete, self-contained architectural context for AI cod
 
 | Path | Key Symbols | Responsibility |
 | :--- | :--- | :--- |
-| `pyproject.toml` | `project.scripts.argos` | Package metadata (`0.4.4`), dependencies, `templates/*.html` & `static/*` package-data. |
+| `pyproject.toml` | `project.scripts.argos` | Package metadata (`2.0.0`), dependencies, `templates/*.html` & `static/*` package-data. |
 | `Dockerfile` | `CMD ["python", "-m", "argos.main"]` | Multi-arch (`amd64`/`arm64`) `python:3.12-slim` image build with Patchright Chromium. Requires `README.md` in build context. |
 | `.github/workflows/docker-publish.yml` | `build-and-push` | Builds & pushes `ghcr.io/awdball/argos` on `main` and `v*.*.*` tags. |
-| `src/argos/__init__.py` | `__version__` | Package version string (`"0.4.4"`). |
+| `src/argos/__init__.py` | `__version__` | Package version string (`"2.0.0"`). |
 | `src/argos/config.py` | `Settings`, `get_settings()` | Pydantic `BaseSettings` reading `.env` / environment variables (`SEARXNG_URL`, `ARGOS_API_KEY`, etc.). |
 | `src/argos/models.py` | `User`, `WatchItem`, `PriceBenchmark`, `Listing`, `FeedbackEvent`, `ProviderGap`, `ProviderRunState`, `ApiUsageLog`, `HermesActivity`, `utcnow()` | SQLAlchemy 2.0 ORM definitions using naive UTC datetimes (`utcnow()`). |
 | `src/argos/db.py` | `configure_db()`, `init_db()`, `ensure_schema_migrations()`, `ensure_default_admin()`, `get_session()`, `check_db_health()` | Engine binding (`StaticPool` for in-memory SQLite), additive `ALTER TABLE` column migrations, scrypt password hashing, session scope. |
@@ -118,3 +118,12 @@ To add a new marketplace or retailer plugin:
 
 * NEVER commit tokens, passwords, chat IDs, `.env` files, `.db` files, or private homelab LAN IPs/secrets into `Awdball/argos`.
 * All runtime secrets belong strictly in external environment variables or an out-of-band Kubernetes Secret.
+
+---
+
+## 7. Argos v2 Architecture Additions (`2.0.0`)
+
+* **Web vs. Worker Role Split (`ARGOS_ROLE=web|worker|all`):** `argos-web` serves the compiled React/TypeScript/Vite SPA (`frontend/` -> `src/argos/static/dist/`), FastAPI REST endpoints, and live SSE (`/api/events`), while `argos-worker` runs background induction queue processing (`research_status="queued"`), Playwright/provider scans, and Telegram polling.
+* **Authentication, Invites & Email-Free Recovery (`src/argos/auth.py`):** Admin-issued invite tokens (`/invite/<token>`) let friends/family register with username/password + ZIP code and receive 8 one-time hashed recovery codes (`POST /api/auth/recover`). Admins can also issue single-use 15-minute password reset links (`/reset/<token>`). Set `ARGOS_REQUIRE_AUTH=true` in production deployments behind Cloudflare Zero Trust Access.
+* **Wishlists & Anti-Spoiler Claims:** `WatchItem` supports `is_wishlisted`, `wishlist_visibility` (`private`, `circle`, `selected_users`, `all_users`), `WishlistShare`, `WatchItemShare`, and `WishlistClaim`. **Critical invariant:** claim status (`is_claimed`, `"Already claimed"`) is strictly omitted from all owner endpoints (`/api/items`, `/api/dashboard`, `mine` wishlist) and third-party buyers never see the claimer's identity.
+* **Cross-Browser WebExtension (`extension/`):** MV3 clipper (`extension/build.py`) generates Chrome, Firefox, and Safari bundles posting directly to `POST /api/extension/clip`.

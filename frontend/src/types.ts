@@ -1,0 +1,188 @@
+export interface UserProfile {
+  id: number;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  home_postal: string;
+  home_lat?: number | null;
+  home_lon?: number | null;
+  craigslist_site: string;
+  facebook_city_slug: string;
+  telegram_chat_id?: number | null;
+  default_wishlist_visibility: WishlistVisibility;
+  created_at?: string | null;
+}
+
+export type WishlistVisibility = "private" | "circle" | "selected_users" | "all_users";
+
+export interface AuthState {
+  authenticated: boolean;
+  require_auth: boolean;
+  auth_method: string;
+  user: UserProfile | null;
+  remaining_recovery_codes: number;
+}
+
+export interface DealListing {
+  id: number;
+  watch_item_id: number;
+  watch_name?: string;
+  provider: string;
+  provider_display?: string;
+  url: string;
+  title: string;
+  price_usd: number;
+  shipping_usd: number;
+  landed_cost_usd: number;
+  condition: string;
+  location_text: string;
+  distance_miles?: number | null;
+  deal_score: number;
+  deal_reason: string;
+  state: string;
+  meets_target?: boolean;
+  pct_vs_baseline?: number | null;
+  last_seen_at?: string | null;
+}
+
+export interface RetailerMatrixRow {
+  domain: string;
+  name: string;
+  trusted: boolean;
+  uncommon: boolean;
+  notes: string;
+  live_price_usd?: number | null;
+  historical_price_usd?: number | null;
+  display_price_usd?: number | null;
+  pct_vs_baseline?: number | null;
+  url?: string | null;
+  has_scraper: boolean;
+  gap_status?: string | null;
+}
+
+export interface WatchItemView {
+  id: number;
+  user_id?: number | null;
+  owner?: {
+    id: number;
+    username: string;
+    display_name: string;
+    home_postal: string;
+    craigslist_site: string;
+  } | null;
+  name: string;
+  raw_request: string;
+  category: string;
+  search_queries: string[];
+  required_tokens: unknown[];
+  negative_keywords: string[];
+  retail_baseline_usd?: number | null;
+  new_deal_target_usd?: number | null;
+  used_deal_target_usd?: number | null;
+  deal_likelihood: string;
+  active_providers: string[];
+  radius_miles: number;
+  is_hot: boolean;
+  watch_mode: "deal" | "in_stock";
+  watch_url: string;
+  last_stock_state: string;
+  status: string;
+  research_status: "queued" | "researching" | "ready" | "failed";
+  research_error: string;
+  is_wishlisted: boolean;
+  wishlist_visibility: WishlistVisibility;
+  wishlist_notes: string;
+  shared_viewer_ids: number[];
+  induction_summary: string;
+  image_url: string;
+  has_image: boolean;
+  image_endpoint: string;
+  best_retail?: {
+    domain: string;
+    name: string;
+    price_usd: number;
+    url: string;
+    meets_target?: boolean;
+    pct_vs_baseline?: number | null;
+  } | null;
+  best_secondhand?: DealListing | null;
+  viable_secondhand_deals: DealListing[];
+  retailer_matrix: RetailerMatrixRow[];
+  target_gap?: {
+    new_delta_usd?: number | null;
+    used_delta_usd?: number | null;
+    new_meets_target?: boolean;
+    used_meets_target?: boolean;
+  };
+  claim?: {
+    is_claimed: boolean;
+    claim_status: string;
+    claimed_by_me: boolean;
+    claimed_at?: string | null;
+  } | null;
+  last_checked_at?: string | null;
+}
+
+export interface DashboardPayload {
+  home_postal: string;
+  users: UserProfile[];
+  summary: {
+    watches_total: number;
+    watches_active: number;
+    watches_hot: number;
+    viable_secondhand_count: number;
+    below_target_retail_count: number;
+    best_discount_pct?: number | null;
+    open_gaps_count: number;
+    providers_configured: number;
+    providers_total: number;
+  };
+  items: WatchItemView[];
+  all_secondhand_deals: (DealListing & { used_deal_target_usd?: number | null; retail_baseline_usd?: number | null; image_endpoint?: string })[];
+  providers: Array<{
+    name: string;
+    display_name: string;
+    market_type: string;
+    configured: boolean;
+    calls_this_month: number;
+    spent_this_month_usd: number;
+  }>;
+  provider_gaps: Array<{
+    id: number;
+    domain: string;
+    retailer_name: string;
+    recommended_by: string;
+    reason: string;
+    sample_item: string;
+    status: string;
+    occurrences: number;
+    last_seen_at?: string | null;
+  }>;
+  hermes: {
+    active: { operation: string; detail: string; target_domain: string } | null;
+    recent: Array<{ id: number; operation: string; status: string; detail: string; started_at: string; duration_seconds?: number | null }>;
+  };
+}
+
+export interface WishlistPayload {
+  mine: WatchItemView[];
+  shared: Array<{
+    owner: { id: number; username: string; display_name: string };
+    items: WatchItemView[];
+  }>;
+  circle_viewer_ids: number[];
+  default_wishlist_visibility: WishlistVisibility;
+  shareable_users: Array<{ id: number; username: string; display_name: string }>;
+}
+
+export interface InviteRecord {
+  id: number;
+  label: string;
+  role_is_admin: boolean;
+  max_uses: number;
+  uses_count: number;
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  created_at?: string | null;
+  is_active: boolean;
+}

@@ -8,7 +8,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from argos.config import Settings
-from argos.models import ApiUsageLog, HermesActivity, Listing, ProviderGap, User, WatchItem, utcnow
+from argos.auth import (
+    can_viewer_see_wishlist_item,
+    get_owner_circle_viewer_ids,
+    serialize_anonymous_claim_for_viewer,
+)
+from argos.models import (
+    ApiUsageLog,
+    HermesActivity,
+    Listing,
+    ProviderGap,
+    User,
+    WatchItem,
+    WishlistClaim,
+    utcnow,
+)
 from argos.providers.registry import get_provider, list_providers
 from argos.scheduler import effective_interval_minutes
 
@@ -413,6 +427,14 @@ def build_item_companion_view(
         "watch_url": getattr(item, "watch_url", ""),
         "last_stock_state": getattr(item, "last_stock_state", "unknown"),
         "status": item.status,
+        "research_status": getattr(item, "research_status", "ready"),
+        "research_error": getattr(item, "research_error", ""),
+        "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
+        "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
+        "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "shared_viewer_ids": sorted(
+            s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
+        ),
         "induction_summary": item.induction_summary,
         "image_url": item.image_url,
         "has_image": has_image,
@@ -444,6 +466,7 @@ def build_dashboard_payload(
             selectinload(WatchItem.benchmarks),
             selectinload(WatchItem.listings),
             selectinload(WatchItem.run_states),
+            selectinload(WatchItem.item_shares),
         )
         .order_by(WatchItem.id.asc())
     )
@@ -595,3 +618,78 @@ def build_hermes_status_payload(session: Session, limit: int = 25) -> Dict[str, 
         "duration_seconds": 0.0,
     }
     return {"current": current, "history": history}
+
+
+def build_wishlist_payload(
+    session: Session, settings: Settings, viewer_user_id: Optional[int]
+) -> Dict[str, Any]:
+    """Assemble owner wishlist settings + shared friends/family wishlists with zero spoiler leaks."""
+    gaps = session.scalars(select(ProviderGap)).all()
+    gap_map = {g.domain.lower().lstrip("www."): g for g in gaps}
+
+    stmt = (
+        select(WatchItem)
+        .where(WatchItem.is_wishlisted.is_(True), WatchItem.status != "archived")
+        .options(
+            selectinload(WatchItem.owner),
+            selectinload(WatchItem.benchmarks),
+            selectinload(WatchItem.listings),
+            selectinload(WatchItem.run_states),
+            selectinload(WatchItem.item_shares),
+            selectinload(WatchItem.claim),
+        )
+        .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
+    )
+    items = session.scalars(stmt).all()
+
+    mine: List[Dict[str, Any]] = []
+    shared_by_owner: Dict[int, Dict[str, Any]] = {}
+    circle_cache: Dict[int, set[int]] = {}
+
+    for it in items:
+        if viewer_user_id is not None and it.user_id == viewer_user_id:
+            # Strict anti-spoiler invariant: never attach claim info to owner items.
+            mine.append(build_item_companion_view(it, gap_map, settings))
+            continue
+
+        if viewer_user_id is None or it.user_id is None:
+            continue
+        if it.user_id not in circle_cache:
+            circle_cache[it.user_id] = get_owner_circle_viewer_ids(session, it.user_id)
+        item_share_ids = {s.viewer_user_id for s in (it.item_shares or [])}
+        if not can_viewer_see_wishlist_item(
+            session,
+            it,
+            viewer_user_id,
+            owner_circle_ids=circle_cache[it.user_id],
+            item_share_ids=item_share_ids,
+        ):
+            continue
+
+        view = build_item_companion_view(it, gap_map, settings)
+        claim_info = serialize_anonymous_claim_for_viewer(it, it.claim, viewer_user_id)
+        view["claim"] = claim_info
+        owner_group = shared_by_owner.setdefault(
+            it.user_id,
+            {
+                "owner": view["owner"]
+                or {"id": it.user_id, "username": "user", "display_name": "Family Member"},
+                "items": [],
+            },
+        )
+        owner_group["items"].append(view)
+
+    viewer_circle = (
+        sorted(get_owner_circle_viewer_ids(session, viewer_user_id))
+        if viewer_user_id is not None
+        else []
+    )
+    viewer_obj = session.get(User, viewer_user_id) if viewer_user_id is not None else None
+    return {
+        "mine": mine,
+        "shared": list(shared_by_owner.values()),
+        "circle_viewer_ids": viewer_circle,
+        "default_wishlist_visibility": (
+            viewer_obj.default_wishlist_visibility if viewer_obj else "private"
+        ),
+    }

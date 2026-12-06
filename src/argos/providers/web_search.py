@@ -48,7 +48,23 @@ def _parse_exa_mcp_text(raw_body: str) -> str:
     )
 
 
+_EXA_COOLDOWN_UNTIL: float = 0.0
+
+
+def _exa_in_cooldown() -> bool:
+    import time
+    return time.monotonic() < _EXA_COOLDOWN_UNTIL
+
+
+def _trip_exa_cooldown(seconds: float = 600.0) -> None:
+    import time
+    global _EXA_COOLDOWN_UNTIL
+    _EXA_COOLDOWN_UNTIL = max(_EXA_COOLDOWN_UNTIL, time.monotonic() + seconds)
+
+
 async def _exa_mcp_call(tool_name: str, arguments: dict, timeout: float = 20.0) -> str:
+    if _exa_in_cooldown():
+        return ""
     payload = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -62,6 +78,9 @@ async def _exa_mcp_call(tool_name: str, arguments: dict, timeout: float = 20.0) 
     }
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(EXA_MCP_URL, json=payload, headers=headers)
+        if resp.status_code == 429:
+            _trip_exa_cooldown()
+            return ""
         resp.raise_for_status()
         return _parse_exa_mcp_text(resp.text)
 
@@ -216,11 +235,12 @@ async def search_web(
         except Exception as exc:
             logger.warning("SearXNG search failed for %r: %s", query, exc)
 
-    try:
+    if settings.enable_exa_mcp:
+      try:
         hits = await _exa_mcp_search(query, max_results)
         if hits:
             return hits
-    except Exception as exc:
+      except Exception as exc:
         logger.debug("Exa MCP search failed for %r: %s", query, exc)
 
     try:

@@ -1,0 +1,355 @@
+import { useEffect, useState } from "react";
+import { apiJson, formatMoney, safeHref } from "../lib/api";
+import type { WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
+
+interface WishlistsViewProps {
+  onOpenItem: (item: WatchItemView) => void;
+  notify: (msg: string) => void;
+  refreshSignal: number;
+}
+
+export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsViewProps) {
+  const [tab, setTab] = useState<"shared" | "mine">("shared");
+  const [data, setData] = useState<WishlistPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [defaultVis, setDefaultVis] = useState<WishlistVisibility>("private");
+  const [circleIds, setCircleIds] = useState<number[]>([]);
+  const [savingCircle, setSavingCircle] = useState(false);
+
+  async function loadWishlists() {
+    try {
+      const payload = await apiJson<WishlistPayload>("/api/wishlists");
+      setData(payload);
+      setDefaultVis(payload.default_wishlist_visibility);
+      setCircleIds(payload.circle_viewer_ids);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to load wishlists");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadWishlists();
+  }, [refreshSignal]);
+
+  async function toggleClaim(item: WatchItemView) {
+    const claimedByMe = item.claim?.claimed_by_me;
+    try {
+      if (claimedByMe) {
+        await apiJson(`/api/wishlists/items/${item.id}/claim`, { method: "DELETE" });
+        notify(`Removed claim for "${item.name}".`);
+      } else {
+        await apiJson(`/api/wishlists/items/${item.id}/claim`, {
+          method: "POST",
+          body: JSON.stringify({ note: "" }),
+        });
+        notify(`Marked "${item.name}" as Already claimed.`);
+      }
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update gift claim");
+    }
+  }
+
+  async function saveCircle() {
+    setSavingCircle(true);
+    try {
+      await apiJson("/api/wishlists/circle", {
+        method: "PUT",
+        body: JSON.stringify({
+          default_wishlist_visibility: defaultVis,
+          viewer_ids: circleIds,
+        }),
+      });
+      notify("Wishlist sharing settings updated.");
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to save wishlist settings");
+    } finally {
+      setSavingCircle(false);
+    }
+  }
+
+  function toggleCircleMember(uid: number) {
+    setCircleIds((prev) => (prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]));
+  }
+
+  return (
+    <section>
+      <div className="tablist" role="tablist" aria-label="Wishlist sections">
+        <button
+          type="button"
+          role="tab"
+          id="tab-shared-wishlists"
+          aria-selected={tab === "shared"}
+          onClick={() => setTab("shared")}
+        >
+          Shared With Me ({data?.shared.reduce((acc, g) => acc + g.items.length, 0) ?? 0})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-my-wishlist"
+          aria-selected={tab === "mine"}
+          onClick={() => setTab("mine")}
+        >
+          My Wishlist ({data?.mine.length ?? 0})
+        </button>
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-shared-wishlists" hidden={tab !== "shared"}>
+        {loading ? (
+          <p style={{ color: "var(--text-muted)" }}>Loading shared wishlists...</p>
+        ) : !data?.shared.length ? (
+          <div className="panel">
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
+              No friends or family have shared wishlist items with you yet.
+            </p>
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+            {data.shared.map((group) => (
+              <div key={group.owner.id}>
+                <h2 style={{ fontSize: "1.1rem", marginBottom: "0.75rem" }}>
+                  {group.owner.display_name}&apos;s Wishlist
+                </h2>
+                <div className="watch-grid">
+                  {group.items.map((item) => {
+                    const isClaimed = Boolean(item.claim?.is_claimed);
+                    const claimedByMe = Boolean(item.claim?.claimed_by_me);
+                    const bestUrl = safeHref(item.best_retail?.url || item.watch_url);
+                    return (
+                      <article key={item.id} className="watch-card">
+                        <div className="watch-card-top">
+                          <img
+                            src={item.image_endpoint}
+                            alt=""
+                            className="watch-thumb"
+                            loading="lazy"
+                          />
+                          <div>
+                            <h3 className="watch-title">
+                              <button type="button" onClick={() => onOpenItem(item)}>
+                                {item.name}
+                              </button>
+                            </h3>
+                            <div className="badge-row">
+                              <span className={`badge ${isClaimed ? "badge-accent" : "badge-teal"}`}>
+                                {isClaimed ? "Already claimed" : "Available"}
+                              </span>
+                              {item.watch_mode === "in_stock" ? (
+                                <span className="badge">
+                                  Stock: {item.last_stock_state.replace("_", " ")}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="price-strip">
+                          <div>
+                            <span className="price-cell-label">Retail Baseline</span>
+                            <span className="price-cell-val">
+                              {formatMoney(item.retail_baseline_usd)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="price-cell-label">Best Observed</span>
+                            <span className="price-cell-val">
+                              {formatMoney(
+                                item.best_retail?.price_usd ?? item.best_secondhand?.landed_cost_usd
+                              )}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="price-cell-label">Target</span>
+                            <span className="price-cell-val">
+                              {formatMoney(item.new_deal_target_usd ?? item.used_deal_target_usd)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="watch-card-body">
+                          {item.wishlist_notes ? (
+                            <p style={{ margin: 0 }}>{item.wishlist_notes}</p>
+                          ) : null}
+
+                          {item.best_retail ? (
+                            <div className="deal-preview">
+                              <div className="deal-preview-head">
+                                <span>Best retailer: {item.best_retail.name}</span>
+                                <strong className="num">
+                                  {formatMoney(item.best_retail.price_usd)}
+                                </strong>
+                              </div>
+                              {bestUrl ? (
+                                <a href={bestUrl} target="_blank" rel="noreferrer noopener">
+                                  View listing &rarr;
+                                </a>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {item.viable_secondhand_deals.slice(0, 1).map((deal) => {
+                            const href = safeHref(deal.url);
+                            return (
+                              <div key={deal.id} className="deal-preview">
+                                <div className="deal-preview-head">
+                                  <span>{deal.provider_display || deal.provider}</span>
+                                  <strong className="num">{formatMoney(deal.landed_cost_usd)}</strong>
+                                </div>
+                                <span style={{ color: "var(--text-muted)" }}>{deal.title}</span>
+                                {href ? (
+                                  <a href={href} target="_blank" rel="noreferrer noopener">
+                                    Open deal &rarr;
+                                  </a>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="watch-card-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onOpenItem(item)}
+                          >
+                            Full Market Research
+                          </button>
+                          {claimedByMe ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => void toggleClaim(item)}
+                            >
+                              Unclaim Gift
+                            </button>
+                          ) : isClaimed ? (
+                            <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                              Already claimed anonymously
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-teal"
+                              onClick={() => void toggleClaim(item)}
+                            >
+                              Mark Purchased
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-my-wishlist" hidden={tab !== "mine"}>
+        <div className="panel" style={{ marginBottom: "1.25rem" }}>
+          <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Who can see my shared wishlist</h2>
+          <p style={{ color: "var(--text-muted)", fontSize: "0.88rem", marginTop: 0 }}>
+            Gift claims stay strictly hidden from you so surprises aren&apos;t spoiled.
+          </p>
+
+          <div className="quick-add-options">
+            <div className="inline-field">
+              <label htmlFor="wl-default-vis">Default for new wishlist items:</label>
+              <select
+                id="wl-default-vis"
+                value={defaultVis}
+                onChange={(e) => setDefaultVis(e.target.value as WishlistVisibility)}
+              >
+                <option value="private">Private (only me)</option>
+                <option value="circle">My Shared Circle</option>
+                <option value="all_users">All Argos members</option>
+              </select>
+            </div>
+          </div>
+
+          {data?.shareable_users.length ? (
+            <fieldset style={{ border: "1px solid var(--border-color)", borderRadius: "6px", marginTop: "0.75rem" }}>
+              <legend style={{ fontSize: "0.85rem", fontWeight: 600, paddingInline: "0.4rem" }}>
+                My Shared Circle Members
+              </legend>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem 1rem" }}>
+                {data.shareable_users.map((u) => (
+                  <label key={u.id} className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={circleIds.includes(u.id)}
+                      onChange={() => toggleCircleMember(u.id)}
+                    />
+                    {u.display_name} (@{u.username})
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : (
+            <p style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>
+              Invite friends or family first so you can share wishlists with them.
+            </p>
+          )}
+
+          <div style={{ marginTop: "0.75rem" }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={savingCircle}
+              onClick={() => void saveCircle()}
+            >
+              {savingCircle ? "Saving..." : "Save wishlist sharing"}
+            </button>
+          </div>
+        </div>
+
+        {!data?.mine.length ? (
+          <div className="panel">
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
+              No items on your wishlist yet. Add an item above or toggle &ldquo;Include on
+              wishlist&rdquo; inside any watch card.
+            </p>
+          </div>
+        ) : (
+          <div className="watch-grid">
+            {data.mine.map((item) => (
+              <article key={item.id} className="watch-card">
+                <div className="watch-card-top">
+                  <img src={item.image_endpoint} alt="" className="watch-thumb" loading="lazy" />
+                  <div>
+                    <h3 className="watch-title">
+                      <button type="button" onClick={() => onOpenItem(item)}>
+                        {item.name}
+                      </button>
+                    </h3>
+                    <div className="badge-row">
+                      <span className="badge">Visibility: {item.wishlist_visibility}</span>
+                    </div>
+                  </div>
+                </div>
+                {item.wishlist_notes ? (
+                  <div className="watch-card-body">
+                    <p style={{ margin: 0 }}>{item.wishlist_notes}</p>
+                  </div>
+                ) : null}
+                <div className="watch-card-actions">
+                  <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                    Best: {formatMoney(item.best_retail?.price_usd ?? item.retail_baseline_usd)}
+                  </span>
+                  <button type="button" className="btn btn-sm" onClick={() => onOpenItem(item)}>
+                    Manage sharing
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

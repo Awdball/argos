@@ -548,6 +548,10 @@ async def induct_item(
     watch_url: str = "",
     max_price_usd: Optional[float] = None,
     custom_name: str = "",
+    is_wishlisted: bool = False,
+    wishlist_visibility: str = "private",
+    wishlist_notes: str = "",
+    existing_item_id: Optional[int] = None,
 ) -> int:
     """Research an item via 4 staged steps outside any DB transaction, then persist."""
     owner_user = None
@@ -652,33 +656,69 @@ async def induct_item(
         )
 
     with get_session() as session:
-        item = WatchItem(
-            user_id=resolved_user_id,
-            name=item_name,
-            raw_request=raw_request,
-            category=category,
-            search_queries=item_queries,
-            required_tokens=plan.get("required_tokens") or [],
-            negative_keywords=[str(k) for k in (plan.get("negative_keywords") or [])],
-            bundle_components=plan.get("bundle_components") or [],
-            retail_baseline_usd=retail_baseline,
-            new_deal_target_usd=new_target,
-            used_deal_target_usd=used_target,
-            deal_likelihood=str(plan.get("deal_likelihood") or ""),
-            trusted_retailers=trusted_retailers,
-            active_providers=plan.get("active_providers") or default_active_providers(),
-            radius_miles=radius,
-            is_hot=is_hot,
-            watch_mode=mode,
-            watch_url=clean_watch_url,
-            last_stock_state=initial_stock_state,
-            status="active" if auto_activate else "pending_approval",
-            induction_summary=str(plan.get("induction_summary") or ""),
-            image_url=str(image_meta.get("image_url") or ""),
-            image_data=image_meta.get("image_data"),
-            image_mime=str(image_meta.get("image_mime") or ""),
-        )
-        session.add(item)
+        if existing_item_id is not None:
+            item = session.get(WatchItem, existing_item_id)
+            if not item:
+                raise ValueError(f"Queued WatchItem {existing_item_id} not found")
+            item.name = item_name
+            item.category = category
+            item.search_queries = item_queries
+            item.required_tokens = plan.get("required_tokens") or []
+            item.negative_keywords = [str(k) for k in (plan.get("negative_keywords") or [])]
+            item.bundle_components = plan.get("bundle_components") or []
+            if retail_baseline is not None:
+                item.retail_baseline_usd = retail_baseline
+            if new_target is not None:
+                item.new_deal_target_usd = new_target
+            if used_target is not None:
+                item.used_deal_target_usd = used_target
+            item.deal_likelihood = str(plan.get("deal_likelihood") or "")
+            item.trusted_retailers = trusted_retailers
+            item.active_providers = plan.get("active_providers") or default_active_providers()
+            item.radius_miles = radius
+            item.watch_mode = mode
+            item.watch_url = clean_watch_url
+            item.last_stock_state = initial_stock_state
+            item.induction_summary = str(plan.get("induction_summary") or "")
+            item.research_status = "ready"
+            item.research_error = ""
+            if image_meta.get("image_url") or image_meta.get("image_data"):
+                item.image_url = str(image_meta.get("image_url") or "")
+                item.image_data = image_meta.get("image_data")
+                item.image_mime = str(image_meta.get("image_mime") or "")
+        else:
+            item = WatchItem(
+                user_id=resolved_user_id,
+                name=item_name,
+                raw_request=raw_request,
+                category=category,
+                search_queries=item_queries,
+                required_tokens=plan.get("required_tokens") or [],
+                negative_keywords=[str(k) for k in (plan.get("negative_keywords") or [])],
+                bundle_components=plan.get("bundle_components") or [],
+                retail_baseline_usd=retail_baseline,
+                new_deal_target_usd=new_target,
+                used_deal_target_usd=used_target,
+                deal_likelihood=str(plan.get("deal_likelihood") or ""),
+                trusted_retailers=trusted_retailers,
+                active_providers=plan.get("active_providers") or default_active_providers(),
+                radius_miles=radius,
+                is_hot=is_hot,
+                watch_mode=mode,
+                watch_url=clean_watch_url,
+                last_stock_state=initial_stock_state,
+                status="active" if auto_activate else "pending_approval",
+                research_status="ready",
+                research_error="",
+                is_wishlisted=bool(is_wishlisted),
+                wishlist_visibility=wishlist_visibility or "private",
+                wishlist_notes=(wishlist_notes or "").strip(),
+                induction_summary=str(plan.get("induction_summary") or ""),
+                image_url=str(image_meta.get("image_url") or ""),
+                image_data=image_meta.get("image_data"),
+                image_mime=str(image_meta.get("image_mime") or ""),
+            )
+            session.add(item)
         session.flush()
 
         # Store observed benchmarks from research + local Craigslist probe.
@@ -866,3 +906,112 @@ async def reinduct_item(
             "used_deal_target_usd": item.used_deal_target_usd,
             "trusted_retailers_count": len(item.trusted_retailers or []),
         }
+
+
+def enqueue_item_research(
+    raw_request: str,
+    settings: Settings,
+    *,
+    is_hot: bool = False,
+    auto_activate: bool = True,
+    user_id: Optional[int] = None,
+    watch_mode: str = "deal",
+    watch_url: str = "",
+    max_price_usd: Optional[float] = None,
+    custom_name: str = "",
+    image_url: str = "",
+    is_wishlisted: bool = False,
+    wishlist_visibility: str = "private",
+    wishlist_notes: str = "",
+) -> int:
+    """Create a provisional WatchItem immediately and queue background research."""
+    mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
+    clean_url = (watch_url or "").strip()
+    if not clean_url and raw_request.strip().startswith(("http://", "https://")):
+        clean_url = raw_request.strip()
+        if watch_mode == "deal":
+            mode = "in_stock"
+    provisional_name = (
+        (custom_name or "").strip()
+        or (raw_request.strip() if not raw_request.strip().startswith(("http://", "https://")) else "")
+        or (_slug_title_from_url(clean_url) if clean_url else "New Watch Item")
+    )[:255]
+    with get_session() as session:
+        owner = session.get(User, user_id) if user_id is not None else None
+        if owner is None:
+            owner = session.scalars(select(User).order_by(User.id.asc())).first()
+        resolved_uid = owner.id if owner else user_id
+        default_vis = owner.default_wishlist_visibility if owner else "private"
+        vis = (wishlist_visibility or default_vis or "private").strip().lower()
+        target_usd = _to_float(max_price_usd)
+        item = WatchItem(
+            user_id=resolved_uid,
+            name=provisional_name,
+            raw_request=raw_request,
+            category="in_stock_watch" if mode == "in_stock" else "researching",
+            search_queries=[_clean_short_query(provisional_name)],
+            new_deal_target_usd=target_usd,
+            active_providers=["stock_page"] if mode == "in_stock" else default_active_providers(),
+            radius_miles=recommended_radius_miles(target_usd, settings),
+            is_hot=is_hot,
+            watch_mode=mode,
+            watch_url=clean_url,
+            last_stock_state="unknown",
+            status="active" if auto_activate else "pending_approval",
+            research_status="queued",
+            research_error="",
+            is_wishlisted=bool(is_wishlisted),
+            wishlist_visibility=vis,
+            wishlist_notes=(wishlist_notes or "").strip(),
+            induction_summary="Queued for background price & market research...",
+            image_url=(image_url or "").strip()[:1000],
+        )
+        session.add(item)
+        session.flush()
+        return item.id
+
+
+async def process_queued_item_research(
+    item_id: int,
+    settings: Settings,
+    fetch_image: bool = True,
+) -> Optional[int]:
+    """Claim one queued WatchItem and run full induction research in place."""
+    with get_session() as session:
+        item = session.get(WatchItem, item_id)
+        if not item or item.research_status not in ("queued", "failed"):
+            return None
+        item.research_status = "researching"
+        item.research_error = ""
+        raw_req = item.raw_request
+        uid = item.user_id
+        is_hot = item.is_hot
+        auto_act = item.status == "active"
+        mode = item.watch_mode
+        w_url = item.watch_url
+        max_price = item.new_deal_target_usd
+        cname = item.name if not item.raw_request.strip().startswith(("http://", "https://")) else ""
+        session.flush()
+
+    try:
+        return await induct_item(
+            raw_request=raw_req,
+            settings=settings,
+            is_hot=is_hot,
+            auto_activate=auto_act,
+            fetch_image=fetch_image,
+            user_id=uid,
+            watch_mode=mode,
+            watch_url=w_url,
+            max_price_usd=max_price,
+            custom_name=cname,
+            existing_item_id=item_id,
+        )
+    except Exception as exc:
+        logger.exception("Queued research failed for item %s: %s", item_id, exc)
+        with get_session() as session:
+            item = session.get(WatchItem, item_id)
+            if item:
+                item.research_status = "failed"
+                item.research_error = str(exc)[:500]
+        return None

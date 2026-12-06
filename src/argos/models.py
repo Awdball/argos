@@ -1,7 +1,7 @@
 """SQLAlchemy ORM models for Argos."""
 
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
     JSON,
@@ -28,8 +28,20 @@ class Base(DeclarativeBase):
     """Base ORM class."""
 
 
+class AppSetting(Base):
+    """Key-value store for installation secrets (e.g. session HMAC secret)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class User(Base):
-    """Family account with independent watches, API token, and secondhand locale."""
+    """Family/friend account with independent watches, API token, wishlist settings, and locale."""
 
     __tablename__ = "users"
 
@@ -46,14 +58,91 @@ class User(Base):
     craigslist_site: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
     facebook_city_slug: Mapped[str] = mapped_column(String(64), default="dallas", nullable=False)
     telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    default_wishlist_visibility: Mapped[str] = mapped_column(
+        String(32), default="private", nullable=False
+    )
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     watch_items: Mapped[List["WatchItem"]] = relationship(back_populates="owner")
+    recovery_codes: Mapped[List["RecoveryCode"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class InviteLink(Base):
+    """Admin-issued invite token enabling friends and family self-registration."""
+
+    __tablename__ = "invite_links"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    role_is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    max_uses: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class RecoveryCode(Base):
+    """One-time hashed recovery codes for email-free user self-service password reset."""
+
+    __tablename__ = "recovery_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="recovery_codes")
+
+
+class PasswordResetToken(Base):
+    """Admin-generated short-lived single-use password reset token (email-free fallback)."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class WishlistShare(Base):
+    """Owner-level trusted viewer grants ('My Wishlist Circle')."""
+
+    __tablename__ = "wishlist_shares"
+    __table_args__ = (
+        UniqueConstraint("owner_user_id", "viewer_user_id", name="uq_wishlist_owner_viewer"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    viewer_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class WatchItem(Base):
-    """An inducted item or bundle watched across secondhand and retail sources."""
+    """An inducted item or bundle watched across secondhand, retail, and optional wishlists."""
 
     __tablename__ = "watch_items"
 
@@ -68,7 +157,7 @@ class WatchItem(Base):
     search_queries: Mapped[List[str]] = mapped_column(JSON, default=list, nullable=False)
     required_tokens: Mapped[List[Any]] = mapped_column(JSON, default=list, nullable=False)
     negative_keywords: Mapped[List[str]] = mapped_column(JSON, default=list, nullable=False)
-    bundle_components: Mapped[List[dict[str, Any]]] = mapped_column(
+    bundle_components: Mapped[List[Dict[str, Any]]] = mapped_column(
         JSON, default=list, nullable=False
     )
 
@@ -77,7 +166,7 @@ class WatchItem(Base):
     used_deal_target_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     deal_likelihood: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
-    trusted_retailers: Mapped[List[dict[str, Any]]] = mapped_column(
+    trusted_retailers: Mapped[List[Dict[str, Any]]] = mapped_column(
         JSON, default=list, nullable=False
     )
     active_providers: Mapped[List[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -87,6 +176,13 @@ class WatchItem(Base):
     watch_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
     last_stock_state: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending_approval", nullable=False)
+    research_status: Mapped[str] = mapped_column(String(32), default="ready", nullable=False)
+    research_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
+    is_wishlisted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    wishlist_visibility: Mapped[str] = mapped_column(String(32), default="private", nullable=False)
+    wishlist_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
     induction_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
     image_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
@@ -107,6 +203,50 @@ class WatchItem(Base):
     run_states: Mapped[List["ProviderRunState"]] = relationship(
         back_populates="watch_item", cascade="all, delete-orphan"
     )
+    item_shares: Mapped[List["WatchItemShare"]] = relationship(
+        back_populates="watch_item", cascade="all, delete-orphan"
+    )
+    claim: Mapped[Optional["WishlistClaim"]] = relationship(
+        back_populates="watch_item", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class WatchItemShare(Base):
+    """Per-item wishlist viewer grants when wishlist_visibility == 'selected_users'."""
+
+    __tablename__ = "watch_item_shares"
+    __table_args__ = (
+        UniqueConstraint("watch_item_id", "viewer_user_id", name="uq_item_share_viewer"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    watch_item_id: Mapped[int] = mapped_column(
+        ForeignKey("watch_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    viewer_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    watch_item: Mapped[WatchItem] = relationship(back_populates="item_shares")
+
+
+class WishlistClaim(Base):
+    """Anonymous gift-purchase claim invisible to the item owner."""
+
+    __tablename__ = "wishlist_claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    watch_item_id: Mapped[int] = mapped_column(
+        ForeignKey("watch_items.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    claimed_by_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    watch_item: Mapped[WatchItem] = relationship(back_populates="claim")
 
 
 class PriceBenchmark(Base):
@@ -179,7 +319,7 @@ class Listing(Base):
 
 
 class FeedbackEvent(Base):
-    """User quiesce or purchase feedback recorded from Telegram or API."""
+    """User quiesce or purchase feedback recorded from Telegram, Web UI, or API."""
 
     __tablename__ = "feedback_events"
 

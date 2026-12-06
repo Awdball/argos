@@ -667,21 +667,70 @@ class SchedulerService:
         self.settings = settings
         self.alert_cb = alert_cb
         self._task: Optional[asyncio.Task] = None
+        self._research_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
 
     def start(self) -> None:
+        self._stop_event.clear()
         if self._task is None or self._task.done():
-            self._stop_event.clear()
             self._task = asyncio.create_task(self._loop(), name="argos-scheduler")
+        if self._research_task is None or self._research_task.done():
+            self._research_task = asyncio.create_task(self._research_loop(), name="argos-research")
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
+        for t in (self._task, self._research_task):
+            if t is not None:
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+
+    async def run_queued_research(self, limit: int = 3) -> List[int]:
+        """Process WatchItems queued for background induction research."""
+        from argos.inductor import process_queued_item_research
+
+        with get_session() as session:
+            queued_ids = list(
+                session.scalars(
+                    select(WatchItem.id)
+                    .where(WatchItem.research_status == "queued")
+                    .order_by(WatchItem.created_at.asc())
+                    .limit(limit)
+                ).all()
+            )
+        completed: List[int] = []
+        for iid in queued_ids:
+            if self._stop_event.is_set():
+                break
+            res_id = await process_queued_item_research(iid, self.settings, fetch_image=True)
+            if res_id:
+                completed.append(res_id)
+                with get_session() as session:
+                    item = session.get(WatchItem, res_id)
+                    is_active = bool(item and item.status == "active")
+                if is_active:
+                    try:
+                        await run_item_scan_now(res_id, self.settings, alert_cb=self.alert_cb)
+                    except Exception as exc:
+                        logger.warning("Initial scan after background research failed for %s: %s", res_id, exc)
+        return completed
+
+    async def _research_loop(self) -> None:
+        load_all_providers()
+        await asyncio.sleep(1.5)
+        while not self._stop_event.is_set():
             try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+                await self.run_queued_research(limit=3)
+            except Exception as exc:
+                logger.exception("Research queue loop error: %s", exc)
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(), timeout=float(self.settings.research_poll_seconds)
+                )
+            except asyncio.TimeoutError:
+                continue
 
     async def _loop(self) -> None:
         load_all_providers()

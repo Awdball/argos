@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     keepa_api_key: str = ""
     serpapi_key: str = ""
     searxng_url: str = ""
+    enable_exa_mcp: bool = True
 
     enable_facebook_browser: bool = True
     enable_bestbuy_browser: bool = True
@@ -50,11 +51,20 @@ class Settings(BaseSettings):
     facebook_city_slug: str = "dallas"
     facebook_storage_state_path: str = ""
 
+    # Runtime role split: "all" (dev/single-container), "web" (UI/API/SSE), "worker" (scrapers/research/telegram)
+    argos_role: str = "all"
+    argos_require_auth: bool = False
+    argos_session_secret: str = ""
+    argos_session_days: int = 14
+    argos_cookie_secure: Optional[bool] = None
+    argos_public_url: str = ""
+
     port: int = 8080
     argos_api_key: str = ""
     enable_telegram: bool = True
     enable_scheduler: bool = True
     scheduler_tick_seconds: int = 60
+    research_poll_seconds: float = 3.0
     log_level: str = "INFO"
 
 

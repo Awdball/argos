@@ -1,4 +1,4 @@
-"""FastAPI REST API and dashboard routes for Argos."""
+"""FastAPI REST API, SSE stream, auth/invite/wishlist routes, and SPA host for Argos v2."""
 
 import asyncio
 import json
@@ -9,14 +9,37 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from argos import __version__
-from argos.companion import build_dashboard_payload, build_hermes_status_payload
+from argos.auth import (
+    SESSION_COOKIE_NAME,
+    VALID_WISHLIST_VISIBILITIES,
+    can_viewer_see_wishlist_item,
+    consume_recovery_code,
+    count_remaining_recovery_codes,
+    create_invite_link,
+    create_password_reset_token,
+    find_valid_invite,
+    find_valid_reset_token,
+    get_session_secret,
+    issue_recovery_codes,
+    serialize_anonymous_claim_for_viewer,
+    set_item_share_viewer_ids,
+    set_owner_circle_viewer_ids,
+    sign_session_cookie,
+    verify_session_cookie,
+)
+from argos.companion import (
+    build_dashboard_payload,
+    build_hermes_status_payload,
+    build_wishlist_payload,
+)
 from argos.config import Settings, get_settings
 from argos.db import (
     check_db_health,
@@ -28,16 +51,17 @@ from argos.db import (
 )
 from argos.geo import geocode_postal
 from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
-from argos.inductor import induct_item, reinduct_item, upsert_provider_gap
+from argos.inductor import enqueue_item_research, induct_item, reinduct_item, upsert_provider_gap
 from argos.models import (
     ApiUsageLog,
     HermesActivity,
+    InviteLink,
     Listing,
     PriceBenchmark,
     ProviderGap,
     User,
-    ProviderRunState,
     WatchItem,
+    WishlistClaim,
     utcnow,
 )
 from argos.providers.base import RawListing
@@ -56,6 +80,7 @@ logger = logging.getLogger(__name__)
 _BASE_DIR = Path(__file__).resolve().parent
 _TEMPLATES_DIR = _BASE_DIR / "templates"
 _STATIC_DIR = _BASE_DIR / "static"
+_DIST_DIR = _STATIC_DIR / "dist"
 
 
 class UserCreateRequest(BaseModel):
@@ -78,6 +103,7 @@ class UserPatchRequest(BaseModel):
     craigslist_site: Optional[str] = None
     facebook_city_slug: Optional[str] = None
     telegram_chat_id: Optional[int] = None
+    default_wishlist_visibility: Optional[str] = None
 
 
 class LoginRequest(BaseModel):
@@ -86,18 +112,64 @@ class LoginRequest(BaseModel):
     api_token: Optional[str] = None
 
 
+class RecoverPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    recovery_code: str = Field(..., min_length=6, max_length=32)
+    new_password: str = Field(..., min_length=8, max_length=256)
+
+
+class InviteCreateRequest(BaseModel):
+    label: str = Field(default="", max_length=120)
+    max_uses: int = Field(default=1, ge=1, le=50)
+    expires_hours: Optional[int] = Field(default=168, ge=1, le=8760)
+    role_is_admin: bool = False
+
+
+class InviteAcceptRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    display_name: str = Field(..., min_length=1, max_length=120)
+    password: str = Field(..., min_length=8, max_length=256)
+    home_postal: str = "76227"
+    craigslist_site: str = "dallas"
+    facebook_city_slug: str = "dallas"
+
+
+class ResetConfirmRequest(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=256)
+    regenerate_recovery_codes: bool = False
+
+
 class InductRequest(BaseModel):
     raw_request: str = Field(..., min_length=2)
     is_hot: bool = False
     auto_activate: bool = False
     notify_telegram: bool = True
     fetch_image: bool = True
+    async_research: bool = False
     radius_miles: Optional[int] = Field(default=None, ge=5, le=250)
     watch_mode: str = "deal"
     watch_url: str = ""
     max_price_usd: Optional[float] = Field(default=None, gt=0)
     custom_name: str = ""
+    image_url: str = ""
+    is_wishlisted: bool = False
+    wishlist_visibility: str = "private"
+    wishlist_notes: str = ""
+    shared_viewer_ids: List[int] = Field(default_factory=list)
     override_payload: Optional[Dict[str, Any]] = None
+
+
+class ExtensionClipRequest(BaseModel):
+    url: str = Field(..., min_length=4)
+    title: str = Field(default="", max_length=255)
+    price_usd: Optional[float] = Field(default=None, gt=0)
+    image_url: str = ""
+    watch_mode: str = "deal"
+    is_hot: bool = False
+    is_wishlisted: bool = False
+    wishlist_visibility: str = "private"
+    wishlist_notes: str = ""
+    shared_viewer_ids: List[int] = Field(default_factory=list)
 
 
 class BatchInductRequest(BaseModel):
@@ -127,6 +199,19 @@ class WatchPatchRequest(BaseModel):
     trusted_retailers: Optional[List[Dict[str, Any]]] = None
     deal_likelihood: Optional[str] = None
     active_providers: Optional[List[str]] = None
+    is_wishlisted: Optional[bool] = None
+    wishlist_visibility: Optional[str] = None
+    wishlist_notes: Optional[str] = None
+    shared_viewer_ids: Optional[List[int]] = None
+
+
+class WishlistCircleRequest(BaseModel):
+    default_wishlist_visibility: str = "private"
+    viewer_ids: List[int] = Field(default_factory=list)
+
+
+class WishlistClaimRequest(BaseModel):
+    note: str = Field(default="", max_length=300)
 
 
 class BenchmarkRequest(BaseModel):
@@ -159,7 +244,7 @@ class FeedbackRequest(BaseModel):
 
 class RetailerFeedbackRequest(BaseModel):
     domain: str = Field(..., min_length=2)
-    action: str = Field(..., min_length=2)  # "remove" | "scrape_issue"
+    action: str = Field(..., min_length=2)
     notes: str = ""
 
 
@@ -180,6 +265,7 @@ class IngestRequest(BaseModel):
 
 
 def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
+    """Serialize WatchItem for its owner/API — NEVER includes WishlistClaim fields."""
     ts = int(item.updated_at.timestamp()) if item.updated_at else 0
     data = {
         "id": item.id,
@@ -203,6 +289,14 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "watch_url": getattr(item, "watch_url", ""),
         "last_stock_state": getattr(item, "last_stock_state", "unknown"),
         "status": item.status,
+        "research_status": getattr(item, "research_status", "ready"),
+        "research_error": getattr(item, "research_error", ""),
+        "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
+        "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
+        "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "shared_viewer_ids": sorted(
+            s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
+        ),
         "induction_summary": item.induction_summary,
         "image_url": item.image_url,
         "has_image": bool(item.image_data or item.image_url),
@@ -261,6 +355,37 @@ def _serialize_listing(l: Listing) -> dict:
     }
 
 
+def _is_https_request(request: Request, cfg: Settings) -> bool:
+    if cfg.argos_cookie_secure is not None:
+        return bool(cfg.argos_cookie_secure)
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
+def _base_origin(request: Request, cfg: Settings) -> str:
+    if cfg.argos_public_url:
+        return cfg.argos_public_url.rstrip("/")
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8080"
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _is_public_api_path(path: str, method: str) -> bool:
+    if path in (
+        "/api/health",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/me",
+        "/api/auth/recover",
+    ):
+        return True
+    if path.startswith("/api/invites/") and (method == "GET" or path.endswith("/accept")):
+        return True
+    if path.startswith("/api/password-reset/"):
+        return True
+    return False
+
+
 def create_app(
     settings: Optional[Settings] = None,
     enable_background: bool = True,
@@ -278,7 +403,7 @@ def create_app(
         load_all_providers()
         init_db(cfg.database_url)
         if enable_background:
-            if bot.is_enabled:
+            if cfg.enable_telegram and bot.is_enabled:
                 await bot.start()
             if cfg.enable_scheduler:
                 scheduler.start()
@@ -303,55 +428,166 @@ def create_app(
             "craigslist_site": u.craigslist_site,
             "facebook_city_slug": u.facebook_city_slug,
             "telegram_chat_id": u.telegram_chat_id,
+            "default_wishlist_visibility": getattr(u, "default_wishlist_visibility", "private"),
             "created_at": u.created_at.isoformat() if u.created_at else None,
         }
         if include_token:
             out["api_token"] = u.api_token
         return out
 
-    def _resolve_caller(request: Request, session) -> tuple[Optional[User], bool]:
+    def _set_session_cookie(resp: Response, request: Request, user_id: int, session) -> None:
+        secret = get_session_secret(session, cfg)
+        signed = sign_session_cookie(user_id, secret, max_age_days=cfg.argos_session_days)
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=signed,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request, cfg),
+            max_age=cfg.argos_session_days * 86400,
+            path="/",
+        )
+
+    def _resolve_caller(request: Request, session) -> tuple[Optional[User], bool, str]:
+        """Resolve caller via Bearer/X-Api-Key, session cookie, or local default."""
         auth = request.headers.get("authorization") or ""
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         header_key = (request.headers.get("x-api-key") or "").strip()
         candidate = bearer or header_key
         if candidate:
             if cfg.argos_api_key and secrets.compare_digest(candidate, cfg.argos_api_key):
-                return ensure_default_admin(session), True
+                return ensure_default_admin(session), True, "api_key"
             u = session.scalar(select(User).where(User.api_token == candidate))
             if u:
-                return u, True
-            return None, False
-        return ensure_default_admin(session), False
+                return u, True, "token"
+            return None, False, "invalid_token"
+
+        cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+        if cookie_val:
+            secret = get_session_secret(session, cfg)
+            uid = verify_session_cookie(cookie_val, secret)
+            if uid is not None:
+                u = session.get(User, uid)
+                if u:
+                    return u, True, "cookie"
+
+        if cfg.argos_require_auth:
+            return None, False, "unauthenticated"
+
+        if cfg.argos_api_key:
+            return None, False, "api_key_required"
+
+        return ensure_default_admin(session), True, "default_local"
+
+    def _require_caller(request: Request, session) -> User:
+        uid = getattr(request.state, "user_id", None)
+        if uid is not None:
+            u = session.get(User, uid)
+            if u:
+                return u
+        if cfg.argos_require_auth:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return ensure_default_admin(session)
+
+    def _require_admin(request: Request, session) -> User:
+        caller = _require_caller(request, session)
+        if not caller.is_admin:
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        return caller
+
+    def _assert_item_owner_or_admin(item: WatchItem, request: Request) -> None:
+        uid = getattr(request.state, "user_id", None)
+        is_admin = bool(getattr(request.state, "is_admin", False))
+        if uid is not None and not is_admin and item.user_id != uid:
+            raise HTTPException(status_code=403, detail="Forbidden for non-owner")
 
     @app.middleware("http")
     async def api_key_guard(request: Request, call_next):
         request.state.user_id = None
-        request.state.is_admin = True
-        auth = request.headers.get("authorization") or ""
-        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        header_key = (request.headers.get("x-api-key") or "").strip()
-        candidate = bearer or header_key
+        request.state.is_admin = False
+        request.state.authenticated = False
+        request.state.auth_method = "none"
 
-        if candidate:
-            with get_session() as session:
-                caller, ok = _resolve_caller(request, session)
-            if not ok or caller is None:
-                return JSONResponse(status_code=401, content={"detail": "Invalid API token"})
+        path = request.url.path
+        method = request.method.upper()
+
+        with get_session() as session:
+            caller, ok, auth_method = _resolve_caller(request, session)
+
+        if auth_method == "invalid_token":
+            return JSONResponse(status_code=401, content={"detail": "Invalid API token"})
+
+        if caller is not None and ok:
             request.state.user_id = caller.id
             request.state.is_admin = caller.is_admin
-        elif (
-            cfg.argos_api_key
-            and request.method in ("POST", "PATCH", "PUT", "DELETE")
-            and request.url.path.startswith("/api/")
-            and request.url.path != "/api/auth/login"
-        ):
-            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+            request.state.authenticated = True
+            request.state.auth_method = auth_method
+        elif path.startswith("/api/") and not _is_public_api_path(path, method):
+            if cfg.argos_require_auth:
+                return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+            if cfg.argos_api_key and method in ("POST", "PATCH", "PUT", "DELETE"):
+                return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+
         return await call_next(request)
+
     app.state.settings = cfg
     app.state.bot = bot
     app.state.scheduler = scheduler
     _STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    if (_DIST_DIR / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_DIST_DIR / "assets")), name="assets")
+
+    def _render_spa(request: Request) -> HTMLResponse:
+        authenticated = bool(getattr(request.state, "authenticated", False))
+        uid = getattr(request.state, "user_id", None)
+        with get_session() as session:
+            caller = session.get(User, uid) if (authenticated and uid) else None
+            bootstrap: Dict[str, Any] = {
+                "version": __version__,
+                "require_auth": cfg.argos_require_auth,
+                "authenticated": bool(caller is not None),
+                "user": _serialize_user(caller) if caller else None,
+            }
+            if caller is not None:
+                bootstrap["dashboard"] = build_dashboard_payload(session, cfg)
+        safe_json = (
+            json.dumps(bootstrap)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+        )
+        dist_index = _DIST_DIR / "index.html"
+        if dist_index.is_file():
+            html = dist_index.read_text(encoding="utf-8")
+            inject = f'<script id="argos-bootstrap" type="application/json">{safe_json}</script>'
+            if "</head>" in html:
+                html = html.replace("</head>", f"{inject}\n</head>", 1)
+            else:
+                html = html + inject
+            return HTMLResponse(content=html)
+
+        with get_session() as session:
+            payload = (
+                build_dashboard_payload(session, cfg)
+                if caller
+                else {"items": [], "summary": {}}
+            )
+        safe_legacy = (
+            json.dumps(payload)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name="dashboard.html",
+            context={
+                "initial_json": safe_legacy,
+                "summary": payload.get("summary", {"watches_active": 0, "watches_hot": 0, "viable_secondhand_count": 0, "below_target_retail_count": 0, "open_gaps_count": 0}),
+                "version": __version__,
+            },
+        )
 
     @app.get("/api/health")
     def health() -> dict:
@@ -362,76 +598,319 @@ def create_app(
         provs = list_providers(cfg)
         configured_count = sum(1 for p in provs if p["configured"])
         with get_session() as session:
-            active_watches = session.scalar(
-                select(func.count(WatchItem.id)).where(WatchItem.status == "active")
-            ) or 0
+            active_watches = (
+                session.scalar(
+                    select(func.count(WatchItem.id)).where(WatchItem.status == "active")
+                )
+                or 0
+            )
+            queued_research = (
+                session.scalar(
+                    select(func.count(WatchItem.id)).where(
+                        WatchItem.research_status.in_(("queued", "researching"))
+                    )
+                )
+                or 0
+            )
         return {
             "status": "ok",
             "version": __version__,
+            "role": cfg.argos_role,
             "providers_configured": configured_count,
             "active_watches": int(active_watches),
+            "queued_research": int(queued_research),
         }
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request):
-        with get_session() as session:
-            payload = build_dashboard_payload(session, cfg)
-        safe_json = (
-            json.dumps(payload)
-            .replace("<", "\\u003c")
-            .replace(">", "\\u003e")
-            .replace("&", "\\u0026")
-        )
-        return templates.TemplateResponse(
-            request=request,
-            name="dashboard.html",
-            context={
-                "version": __version__,
-                "home_postal": cfg.home_postal,
-                "initial_json": safe_json,
-                "summary": payload["summary"],
-            },
-        )
+    @app.get("/wishlists", response_class=HTMLResponse)
+    @app.get("/deals", response_class=HTMLResponse)
+    @app.get("/admin", response_class=HTMLResponse)
+    @app.get("/invite/{raw_token}", response_class=HTMLResponse)
+    @app.get("/reset/{raw_token}", response_class=HTMLResponse)
+    def spa_routes(request: Request):
+        return _render_spa(request)
 
     @app.get("/api/dashboard")
-    def get_dashboard(user_id: Optional[int] = Query(default=None)) -> dict:
+    def get_dashboard(request: Request, user_id: Optional[int] = Query(default=None)) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             return build_dashboard_payload(session, cfg, user_id=user_id)
 
     @app.get("/api/me")
     def get_me(request: Request) -> dict:
         with get_session() as session:
-            uid = getattr(request.state, "user_id", None)
-            user = session.get(User, uid) if uid else ensure_default_admin(session)
-            assert user is not None
+            user = _require_caller(request, session)
             return _serialize_user(user)
 
-    @app.post("/api/auth/login")
-    def post_login(body: LoginRequest) -> dict:
+    @app.get("/api/auth/me")
+    def get_auth_state(request: Request) -> dict:
         with get_session() as session:
             ensure_default_admin(session)
+            uid = getattr(request.state, "user_id", None)
+            authenticated = bool(getattr(request.state, "authenticated", False)) and uid is not None
+            user = session.get(User, uid) if authenticated else None
+            rem = count_remaining_recovery_codes(session, user.id) if user else 0
+            return {
+                "authenticated": bool(user is not None),
+                "require_auth": cfg.argos_require_auth,
+                "auth_method": getattr(request.state, "auth_method", "none"),
+                "user": _serialize_user(user) if user else None,
+                "remaining_recovery_codes": rem,
+            }
+
+    @app.post("/api/auth/login")
+    def post_login(body: LoginRequest, request: Request) -> Response:
+        with get_session() as session:
+            ensure_default_admin(session)
+            u: Optional[User] = None
             if body.api_token:
                 u = session.scalar(select(User).where(User.api_token == body.api_token.strip()))
                 if not u:
                     raise HTTPException(status_code=401, detail="Invalid API token")
-                return {"user": _serialize_user(u), "api_token": u.api_token}
-            uname = (body.username or "").strip().lower()
+            else:
+                uname = (body.username or "").strip().lower()
+                u = session.scalar(select(User).where(User.username == uname))
+                if not u:
+                    raise HTTPException(status_code=401, detail="Unknown username")
+                if u.password_hash and not verify_password(body.password, u.password_hash):
+                    raise HTTPException(status_code=401, detail="Incorrect password")
+                if not u.password_hash and body.password and cfg.argos_require_auth:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Account has no password yet; set one via recovery/admin reset",
+                    )
+
+            rem = count_remaining_recovery_codes(session, u.id)
+            resp = JSONResponse(
+                content={
+                    "user": _serialize_user(u),
+                    "api_token": u.api_token,
+                    "remaining_recovery_codes": rem,
+                }
+            )
+            _set_session_cookie(resp, request, u.id, session)
+            return resp
+
+    @app.post("/api/auth/logout")
+    def post_logout() -> Response:
+        resp = JSONResponse(content={"ok": True})
+        resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return resp
+
+    @app.post("/api/auth/recovery-codes/regenerate")
+    def post_regenerate_recovery_codes(request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            codes = issue_recovery_codes(session, caller.id, count=8)
+            return {"recovery_codes": codes, "remaining_recovery_codes": len(codes)}
+
+    @app.post("/api/auth/recover")
+    def post_recover_password(body: RecoverPasswordRequest, request: Request) -> Response:
+        uname = body.username.strip().lower()
+        with get_session() as session:
             u = session.scalar(select(User).where(User.username == uname))
-            if not u:
-                raise HTTPException(status_code=401, detail="Unknown username")
-            if u.password_hash and not verify_password(body.password, u.password_hash):
-                raise HTTPException(status_code=401, detail="Incorrect password")
-            return {"user": _serialize_user(u), "api_token": u.api_token}
+            if not u or not consume_recovery_code(session, u.id, body.recovery_code):
+                raise HTTPException(status_code=401, detail="Invalid username or recovery code")
+            u.password_hash = hash_password(body.new_password)
+            rem = count_remaining_recovery_codes(session, u.id)
+            resp = JSONResponse(
+                content={
+                    "ok": True,
+                    "user": _serialize_user(u),
+                    "remaining_recovery_codes": rem,
+                }
+            )
+            _set_session_cookie(resp, request, u.id, session)
+            return resp
+
+    @app.get("/api/invites")
+    def list_invites(request: Request) -> List[dict]:
+        with get_session() as session:
+            _require_admin(request, session)
+            rows = session.scalars(select(InviteLink).order_by(InviteLink.id.desc())).all()
+            now = utcnow()
+            return [
+                {
+                    "id": r.id,
+                    "label": r.label,
+                    "role_is_admin": r.role_is_admin,
+                    "max_uses": r.max_uses,
+                    "uses_count": r.uses_count,
+                    "expires_at": r.expires_at.isoformat() if r.expires_at else None,
+                    "revoked_at": r.revoked_at.isoformat() if r.revoked_at else None,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "is_active": bool(
+                        r.revoked_at is None
+                        and r.uses_count < r.max_uses
+                        and (r.expires_at is None or r.expires_at >= now)
+                    ),
+                }
+                for r in rows
+            ]
+
+    @app.post("/api/invites")
+    def post_create_invite(body: InviteCreateRequest, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_admin(request, session)
+            invite, raw_token = create_invite_link(
+                session,
+                created_by_user_id=caller.id,
+                label=body.label,
+                max_uses=body.max_uses,
+                expires_hours=body.expires_hours,
+                role_is_admin=body.role_is_admin,
+            )
+            origin = _base_origin(request, cfg)
+            return {
+                "id": invite.id,
+                "label": invite.label,
+                "raw_token": raw_token,
+                "invite_url": f"{origin}/invite/{raw_token}",
+                "max_uses": invite.max_uses,
+                "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
+                "role_is_admin": invite.role_is_admin,
+            }
+
+    @app.delete("/api/invites/{invite_id}")
+    def revoke_invite(invite_id: int, request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+            invite = session.get(InviteLink, invite_id)
+            if not invite:
+                raise HTTPException(status_code=404, detail="Invite not found")
+            invite.revoked_at = utcnow()
+            session.flush()
+            return {"revoked": invite_id}
+
+    @app.get("/api/invites/{raw_token}")
+    def preview_invite(raw_token: str) -> dict:
+        with get_session() as session:
+            invite = find_valid_invite(session, raw_token)
+            if not invite:
+                raise HTTPException(status_code=404, detail="Invite link is invalid or expired")
+            return {
+                "valid": True,
+                "label": invite.label,
+                "role_is_admin": invite.role_is_admin,
+                "remaining_uses": max(0, invite.max_uses - invite.uses_count),
+                "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
+            }
+
+    @app.post("/api/invites/{raw_token}/accept")
+    async def accept_invite(raw_token: str, body: InviteAcceptRequest, request: Request) -> Response:
+        uname = body.username.strip().lower().replace(" ", "_")
+        if not uname or len(uname) < 2:
+            raise HTTPException(status_code=400, detail="Username must be at least 2 characters")
+        coords = await geocode_postal(body.home_postal)
+        with get_session() as session:
+            invite = find_valid_invite(session, raw_token)
+            if not invite:
+                raise HTTPException(status_code=404, detail="Invite link is invalid or expired")
+            if session.scalar(select(User).where(User.username == uname)):
+                raise HTTPException(status_code=409, detail="Username already exists")
+
+            u = User(
+                username=uname,
+                display_name=body.display_name.strip(),
+                password_hash=hash_password(body.password),
+                api_token=f"argos_{secrets.token_urlsafe(24)}",
+                is_admin=bool(invite.role_is_admin),
+                home_postal=body.home_postal.strip() or cfg.home_postal,
+                home_lat=coords[0] if coords else cfg.home_lat,
+                home_lon=coords[1] if coords else cfg.home_lon,
+                craigslist_site=(body.craigslist_site or cfg.craigslist_site).strip().lower(),
+                facebook_city_slug=(body.facebook_city_slug or cfg.facebook_city_slug).strip().lower(),
+            )
+            session.add(u)
+            session.flush()
+            invite.uses_count += 1
+            recovery_codes = issue_recovery_codes(session, u.id, count=8)
+            resp = JSONResponse(
+                content={
+                    "user": _serialize_user(u),
+                    "api_token": u.api_token,
+                    "recovery_codes": recovery_codes,
+                }
+            )
+            _set_session_cookie(resp, request, u.id, session)
+            return resp
+
+    @app.post("/api/users/{user_id}/reset-link")
+    def create_user_reset_link(user_id: int, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_admin(request, session)
+            target = session.get(User, user_id)
+            if not target:
+                raise HTTPException(status_code=404, detail="User not found")
+            row, raw_token = create_password_reset_token(
+                session, user_id=target.id, created_by_user_id=caller.id, expires_minutes=15
+            )
+            origin = _base_origin(request, cfg)
+            return {
+                "user_id": target.id,
+                "username": target.username,
+                "raw_token": raw_token,
+                "reset_url": f"{origin}/reset/{raw_token}",
+                "expires_at": row.expires_at.isoformat(),
+            }
+
+    @app.get("/api/password-reset/{raw_token}")
+    def preview_password_reset(raw_token: str) -> dict:
+        with get_session() as session:
+            row = find_valid_reset_token(session, raw_token)
+            if not row:
+                raise HTTPException(status_code=404, detail="Reset link is invalid or expired")
+            user = session.get(User, row.user_id)
+            if not user:
+                raise HTTPException(status_code=404, detail="User not found")
+            return {
+                "valid": True,
+                "username": user.username,
+                "display_name": user.display_name,
+                "expires_at": row.expires_at.isoformat(),
+            }
+
+    @app.post("/api/password-reset/{raw_token}")
+    def confirm_password_reset(
+        raw_token: str, body: ResetConfirmRequest, request: Request
+    ) -> Response:
+        with get_session() as session:
+            row = find_valid_reset_token(session, raw_token)
+            if not row:
+                raise HTTPException(status_code=404, detail="Reset link is invalid or expired")
+            user = session.get(User, row.user_id)
+            if not user:
+                raise HTTPException(status_code=404, detail="User not found")
+            user.password_hash = hash_password(body.new_password)
+            row.used_at = utcnow()
+            codes = (
+                issue_recovery_codes(session, user.id, count=8)
+                if body.regenerate_recovery_codes
+                else None
+            )
+            resp = JSONResponse(
+                content={
+                    "ok": True,
+                    "user": _serialize_user(user),
+                    "recovery_codes": codes,
+                }
+            )
+            _set_session_cookie(resp, request, user.id, session)
+            return resp
 
     @app.get("/api/users")
-    def list_users() -> List[dict]:
+    def list_users(request: Request) -> List[dict]:
         with get_session() as session:
-            ensure_default_admin(session)
+            _require_caller(request, session)
             users = session.scalars(select(User).order_by(User.id.asc())).all()
             return [_serialize_user(u) for u in users]
 
     @app.post("/api/users")
-    async def create_user(body: UserCreateRequest) -> dict:
+    async def create_user(body: UserCreateRequest, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            if cfg.argos_require_auth and not caller.is_admin:
+                raise HTTPException(status_code=403, detail="Only admins can directly create users")
         uname = body.username.strip().lower().replace(" ", "_")
         coords = await geocode_postal(body.home_postal)
         with get_session() as session:
@@ -457,10 +936,15 @@ def create_app(
     @app.patch("/api/users/{user_id}")
     async def patch_user(user_id: int, body: UserPatchRequest, request: Request) -> dict:
         caller_uid = getattr(request.state, "user_id", None)
-        caller_admin = bool(getattr(request.state, "is_admin", True))
+        caller_admin = bool(getattr(request.state, "is_admin", False))
         if caller_uid is not None and not caller_admin and caller_uid != user_id:
             raise HTTPException(status_code=403, detail="Cannot edit another user's profile")
         updates = body.model_dump(exclude_unset=True)
+        if "default_wishlist_visibility" in updates:
+            vis = str(updates["default_wishlist_visibility"] or "private").strip().lower()
+            if vis not in VALID_WISHLIST_VISIBILITIES:
+                raise HTTPException(status_code=400, detail="Invalid wishlist visibility")
+            updates["default_wishlist_visibility"] = vis
         coords = None
         if updates.get("home_postal") and "home_lat" not in updates:
             coords = await geocode_postal(str(updates["home_postal"]))
@@ -478,6 +962,54 @@ def create_app(
             session.flush()
             return _serialize_user(u)
 
+    @app.get("/api/extension/bootstrap")
+    def get_extension_bootstrap(request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            users = session.scalars(select(User).order_by(User.id.asc())).all()
+            return {
+                "user": _serialize_user(caller, include_token=True),
+                "api_token": caller.api_token,
+                "shareable_users": [
+                    {"id": u.id, "username": u.username, "display_name": u.display_name}
+                    for u in users
+                    if u.id != caller.id
+                ],
+            }
+
+    @app.post("/api/extension/clip")
+    def post_extension_clip(body: ExtensionClipRequest, request: Request) -> dict:
+        vis = (body.wishlist_visibility or "private").strip().lower()
+        if vis not in VALID_WISHLIST_VISIBILITIES:
+            raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            caller_id = caller.id
+        clean_url = body.url.strip()
+        raw_req = body.title.strip() or clean_url
+        item_id = enqueue_item_research(
+            raw_request=raw_req,
+            settings=cfg,
+            is_hot=body.is_hot,
+            auto_activate=True,
+            user_id=caller_id,
+            watch_mode=body.watch_mode,
+            watch_url=clean_url,
+            max_price_usd=body.price_usd,
+            custom_name=body.title.strip(),
+            image_url=body.image_url,
+            is_wishlisted=body.is_wishlisted,
+            wishlist_visibility=vis,
+            wishlist_notes=body.wishlist_notes,
+        )
+        with get_session() as session:
+            item = session.get(WatchItem, item_id)
+            assert item is not None
+            if body.shared_viewer_ids:
+                set_item_share_viewer_ids(session, item.id, item.user_id, body.shared_viewer_ids)
+                session.refresh(item)
+            return _serialize_item(item, include_details=True)
+
     @app.get("/api/items/{item_id}/image")
     def get_item_image(item_id: int) -> Response:
         with get_session() as session:
@@ -490,8 +1022,8 @@ def create_app(
                     media_type=item.image_mime or "image/jpeg",
                     headers={"Cache-Control": "public, max-age=86400"},
                 )
-            if item.image_url:
-                return RedirectResponse(item.image_url, status_code=302)
+            if item.image_url and item.image_url.startswith("https://"):
+                return RedirectResponse(url=item.image_url, status_code=302)
             svg = fallback_svg_for_category(item.category, item.name)
             return Response(
                 content=svg,
@@ -503,59 +1035,73 @@ def create_app(
     async def refresh_item_image(
         item_id: int, body: Optional[RefreshImageRequest] = None
     ) -> dict:
+        body = body or RefreshImageRequest()
         with get_session() as session:
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
-            name = item.name
+            item_name = item.name
             queries = list(item.search_queries or [])
-            current_img_url = item.image_url or ""
-            retail_img_urls = [
-                lst.image_url
-                for lst in item.listings
-                if lst.image_url
-                and lst.image_url.startswith("https://")
-                and lst.condition == "new"
-                and lst.state not in ("ignored", "quiesced_wrong_item", "quiesced_false_positive")
-                and not (lst.deal_reason or "").startswith(
-                    ("missing_required_token", "negative_keyword:", "universal_negative:", "placeholder")
-                )
-            ]
-        preferred = body.image_url if body else None
-        exclude_urls: List[str] = []
-        if body and body.alternative and not preferred:
-            exclude_urls = [u for u in [*body.exclude_urls, current_img_url] if u]
+            retail_urls: List[str] = []
+            for lst in item.listings:
+                if not (lst.image_url and lst.image_url.startswith("https://")):
+                    continue
+                if lst.state in (
+                    "ignored",
+                    "quiesced_wrong_item",
+                    "quiesced_distance",
+                    "quiesced_expired",
+                    "quiesced_false_positive",
+                ):
+                    continue
+                if lst.condition != "new":
+                    continue
+                reason = lst.deal_reason or ""
+                if reason.startswith(
+                    ("ai_rejected:", "negative_keyword:", "missing_required_token", "universal_negative:")
+                ):
+                    continue
+                retail_urls.append(lst.image_url)
+            old_url = item.image_url
+
+        excludes = set(body.exclude_urls or [])
+        if body.alternative and old_url:
+            excludes.add(old_url)
+
         meta = await fetch_product_image(
-            item_name=name,
+            item_name=item_name,
             search_queries=queries,
-            retail_urls=retail_img_urls,
-            preferred_url=preferred,
-            exclude_urls=exclude_urls,
+            retail_urls=retail_urls,
+            preferred_url=body.image_url,
+            exclude_urls=excludes,
             searxng_url=cfg.searxng_url,
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
-            if meta.get("image_url"):
-                item.image_url = str(meta["image_url"])
-                item.image_data = meta.get("image_data")
-                item.image_mime = str(meta.get("image_mime") or "")
-                item.updated_at = utcnow()
-                session.flush()
-            ts = int(item.updated_at.timestamp()) if item.updated_at else 0
-            return {
-                "id": item.id,
-                "has_image": bool(item.image_data or item.image_url),
-                "image_url": item.image_url,
-                "image_endpoint": f"/api/items/{item.id}/image?v={ts}",
-                "image_bytes": len(item.image_data) if item.image_data else 0,
-            }
+            item.image_url = str(meta.get("image_url") or "")
+            item.image_data = meta.get("image_data")
+            item.image_mime = str(meta.get("image_mime") or "")
+            item.updated_at = utcnow()
+            session.flush()
+            out = _serialize_item(item)
+            out["image_bytes"] = len(item.image_data or b"")
+            return out
 
     @app.get("/api/items")
-    def get_items(user_id: Optional[int] = Query(default=None)) -> List[dict]:
+    def get_items(request: Request, user_id: Optional[int] = Query(default=None)) -> List[dict]:
         with get_session() as session:
-            stmt = select(WatchItem).order_by(WatchItem.id.asc())
+            _require_caller(request, session)
+            stmt = (
+                select(WatchItem)
+                .options(
+                    selectinload(WatchItem.benchmarks),
+                    selectinload(WatchItem.run_states),
+                    selectinload(WatchItem.item_shares),
+                )
+                .order_by(WatchItem.id.asc())
+            )
             if user_id is not None:
                 stmt = stmt.where(WatchItem.user_id == user_id)
             items = session.scalars(stmt).all()
@@ -563,6 +1109,38 @@ def create_app(
 
     @app.post("/api/items/induct")
     async def api_induct_item(req: InductRequest, request: Request) -> dict:
+        vis = (req.wishlist_visibility or "private").strip().lower()
+        if vis not in VALID_WISHLIST_VISIBILITIES:
+            raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
+
+        caller_uid = getattr(request.state, "user_id", None)
+        if req.async_research and req.override_payload is None:
+            item_id = enqueue_item_research(
+                raw_request=req.raw_request,
+                settings=cfg,
+                is_hot=req.is_hot,
+                auto_activate=req.auto_activate,
+                user_id=caller_uid,
+                watch_mode=req.watch_mode,
+                watch_url=req.watch_url,
+                max_price_usd=req.max_price_usd,
+                custom_name=req.custom_name,
+                image_url=req.image_url,
+                is_wishlisted=req.is_wishlisted,
+                wishlist_visibility=vis,
+                wishlist_notes=req.wishlist_notes,
+            )
+            with get_session() as session:
+                item = session.get(WatchItem, item_id)
+                assert item is not None
+                if req.radius_miles is not None:
+                    item.radius_miles = int(req.radius_miles)
+                if req.shared_viewer_ids:
+                    set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
+                session.flush()
+                session.refresh(item)
+                return _serialize_item(item, include_details=True)
+
         override = dict(req.override_payload) if req.override_payload else None
         item_id = await induct_item(
             raw_request=req.raw_request,
@@ -571,18 +1149,24 @@ def create_app(
             auto_activate=req.auto_activate,
             override_payload=override,
             fetch_image=req.fetch_image,
-            user_id=getattr(request.state, "user_id", None),
+            user_id=caller_uid,
             watch_mode=req.watch_mode,
             watch_url=req.watch_url,
             max_price_usd=req.max_price_usd,
             custom_name=req.custom_name,
+            is_wishlisted=req.is_wishlisted,
+            wishlist_visibility=vis,
+            wishlist_notes=req.wishlist_notes,
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)
             assert item is not None
             if req.radius_miles is not None:
                 item.radius_miles = int(req.radius_miles)
-                session.flush()
+            if req.shared_viewer_ids:
+                set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
+            session.flush()
+            session.refresh(item)
             payload = _serialize_item(item, include_details=True)
             card_item = item if (req.notify_telegram and bot.is_enabled) else None
         if card_item is not None:
@@ -664,21 +1248,33 @@ def create_app(
         }
 
     @app.patch("/api/items/{item_id}")
-    def patch_item(item_id: int, body: WatchPatchRequest) -> dict:
+    def patch_item(item_id: int, body: WatchPatchRequest, request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
+            _assert_item_owner_or_admin(item, request)
             updates = body.model_dump(exclude_unset=True)
+            viewer_ids = updates.pop("shared_viewer_ids", None)
+            if "wishlist_visibility" in updates:
+                vis = str(updates["wishlist_visibility"] or "private").strip().lower()
+                if vis not in VALID_WISHLIST_VISIBILITIES:
+                    raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
+                updates["wishlist_visibility"] = vis
             for field, val in updates.items():
                 setattr(item, field, val)
+            if viewer_ids is not None:
+                set_item_share_viewer_ids(session, item.id, item.user_id, viewer_ids)
             item.updated_at = utcnow()
             session.flush()
+            session.refresh(item)
             return _serialize_item(item, include_details=True)
 
     @app.post("/api/items/{item_id}/benchmarks")
-    def add_item_benchmark(item_id: int, body: BenchmarkRequest) -> dict:
+    def add_item_benchmark(item_id: int, body: BenchmarkRequest, request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
@@ -718,13 +1314,18 @@ def create_app(
                     for tr in (item.trusted_retailers or [])
                     if not (
                         isinstance(tr, dict)
-                        and str(tr.get("domain") or "").strip().lower().removeprefix("www.") == clean_dom
+                        and str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+                        == clean_dom
                     )
                 ]
                 item.trusted_retailers = kept
                 item.updated_at = utcnow()
                 session.flush()
-                return {"status": "removed", "domain": clean_dom, "trusted_retailers_count": len(kept)}
+                return {
+                    "status": "removed",
+                    "domain": clean_dom,
+                    "trusted_retailers_count": len(kept),
+                }
             reason = body.notes.strip() or f"User reported retailer/scrape issue on {clean_dom}"
             gap = upsert_provider_gap(
                 session=session,
@@ -736,20 +1337,27 @@ def create_app(
                 reopen=True,
             )
             session.flush()
-            return {"status": "logged", "provider_gap_id": gap.id, "provider_gap_domain": gap.domain}
+            return {
+                "status": "logged",
+                "provider_gap_id": gap.id,
+                "provider_gap_domain": gap.domain,
+            }
 
     @app.delete("/api/items/{item_id}")
-    def delete_item(item_id: int) -> dict:
+    def delete_item(item_id: int, request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
+            _assert_item_owner_or_admin(item, request)
             session.delete(item)
             return {"deleted": item_id}
 
     @app.post("/api/items/reinduct-all")
-    async def api_reinduct_all(status: str = Query(default="active")) -> dict:
+    async def api_reinduct_all(request: Request, status: str = Query(default="active")) -> dict:
         with get_session() as session:
+            _require_admin(request, session)
             stmt = select(WatchItem).order_by(WatchItem.id.asc())
             if status != "all":
                 stmt = stmt.where(WatchItem.status == status)
@@ -774,7 +1382,22 @@ def create_app(
         }
 
     @app.post("/api/items/{item_id}/reinduct")
-    async def api_reinduct_item(item_id: int) -> dict:
+    async def api_reinduct_item(
+        item_id: int, request: Request, async_research: bool = Query(default=False)
+    ) -> dict:
+        with get_session() as session:
+            _require_caller(request, session)
+            item = session.get(WatchItem, item_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="Watch item not found")
+            _assert_item_owner_or_admin(item, request)
+            if async_research:
+                item.research_status = "queued"
+                item.research_error = ""
+                item.updated_at = utcnow()
+                session.flush()
+                return _serialize_item(item, include_details=True)
+
         res = await reinduct_item(item_id, cfg)
         if not res:
             raise HTTPException(status_code=404, detail="Watch item not found")
@@ -784,12 +1407,19 @@ def create_app(
             return _serialize_item(item, include_details=True)
 
     @app.get("/api/digest")
-    def get_digest() -> dict:
+    def get_digest(request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             return {"close_to_target": build_close_to_target_digest(session)}
 
     @app.post("/api/items/{item_id}/check")
-    async def check_item(item_id: int) -> dict:
+    async def check_item(item_id: int, request: Request) -> dict:
+        with get_session() as session:
+            _require_caller(request, session)
+            item = session.get(WatchItem, item_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="Watch item not found")
+            _assert_item_owner_or_admin(item, request)
         try:
             return await run_item_scan_now(
                 item_id,
@@ -801,11 +1431,13 @@ def create_app(
 
     @app.get("/api/listings")
     def get_listings(
+        request: Request,
         watch_item_id: Optional[int] = Query(default=None),
         state: Optional[str] = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
     ) -> List[dict]:
         with get_session() as session:
+            _require_caller(request, session)
             stmt = select(Listing).order_by(Listing.last_seen_at.desc()).limit(limit)
             if watch_item_id is not None:
                 stmt = stmt.where(Listing.watch_item_id == watch_item_id)
@@ -815,8 +1447,9 @@ def create_app(
             return [_serialize_listing(r) for r in rows]
 
     @app.post("/api/listings/{listing_id}/feedback")
-    def post_feedback(listing_id: int, body: FeedbackRequest) -> dict:
+    def post_feedback(listing_id: int, body: FeedbackRequest, request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             try:
                 res = apply_listing_feedback(
                     session, listing_id, body.action, cfg, notes=body.notes
@@ -828,7 +1461,9 @@ def create_app(
             return res
 
     @app.post("/api/ingest")
-    async def ingest_listing(body: IngestRequest) -> dict:
+    async def ingest_listing(body: IngestRequest, request: Request) -> dict:
+        with get_session() as session:
+            _require_caller(request, session)
         raw = RawListing(
             provider=body.source,
             external_id=body.external_id,
@@ -850,9 +1485,123 @@ def create_app(
             alert_cb=bot.send_deal_alert if bot.is_enabled else None,
         )
 
-    @app.get("/api/providers")
-    def get_providers() -> dict:
+    @app.get("/api/wishlists")
+    def get_wishlists(request: Request) -> dict:
         with get_session() as session:
+            caller = _require_caller(request, session)
+            payload = build_wishlist_payload(session, cfg, viewer_user_id=caller.id)
+            users = session.scalars(select(User).order_by(User.id.asc())).all()
+            payload["shareable_users"] = [
+                {"id": u.id, "username": u.username, "display_name": u.display_name}
+                for u in users
+                if u.id != caller.id
+            ]
+            return payload
+
+    @app.put("/api/wishlists/circle")
+    def update_wishlist_circle(body: WishlistCircleRequest, request: Request) -> dict:
+        vis = (body.default_wishlist_visibility or "private").strip().lower()
+        if vis not in VALID_WISHLIST_VISIBILITIES:
+            raise HTTPException(status_code=400, detail="Invalid default_wishlist_visibility")
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            caller.default_wishlist_visibility = vis
+            saved_ids = set_owner_circle_viewer_ids(session, caller.id, body.viewer_ids)
+            session.flush()
+            return {
+                "default_wishlist_visibility": caller.default_wishlist_visibility,
+                "circle_viewer_ids": saved_ids,
+            }
+
+    @app.post("/api/wishlists/items/{item_id}/claim")
+    def claim_wishlist_item(item_id: int, body: WishlistClaimRequest, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            item = session.get(WatchItem, item_id)
+            if not item or not item.is_wishlisted:
+                raise HTTPException(status_code=404, detail="Wishlist item not found")
+            if item.user_id == caller.id:
+                raise HTTPException(
+                    status_code=403, detail="Owners cannot view or claim their own wishlist gifts"
+                )
+            if not can_viewer_see_wishlist_item(session, item, caller.id):
+                raise HTTPException(status_code=403, detail="Wishlist item is not shared with you")
+
+            existing = session.scalar(
+                select(WishlistClaim).where(WishlistClaim.watch_item_id == item.id)
+            )
+            if existing:
+                if existing.claimed_by_user_id == caller.id:
+                    return serialize_anonymous_claim_for_viewer(item, existing, caller.id) or {}
+                raise HTTPException(status_code=409, detail="Already claimed")
+
+            claim = WishlistClaim(
+                watch_item_id=item.id,
+                claimed_by_user_id=caller.id,
+                note=body.note.strip(),
+            )
+            session.add(claim)
+            session.flush()
+            return serialize_anonymous_claim_for_viewer(item, claim, caller.id) or {}
+
+    @app.delete("/api/wishlists/items/{item_id}/claim")
+    def unclaim_wishlist_item(item_id: int, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            item = session.get(WatchItem, item_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="Wishlist item not found")
+            if item.user_id == caller.id:
+                raise HTTPException(status_code=403, detail="Forbidden for item owner")
+            existing = session.scalar(
+                select(WishlistClaim).where(WishlistClaim.watch_item_id == item.id)
+            )
+            if not existing:
+                return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
+            if existing.claimed_by_user_id != caller.id:
+                raise HTTPException(status_code=403, detail="Only the buyer who claimed can unclaim")
+            session.delete(existing)
+            session.flush()
+            return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
+
+    @app.get("/api/events")
+    async def sse_events(request: Request):
+        with get_session() as session:
+            _require_caller(request, session)
+
+        async def event_stream():
+            last_sig = ""
+            while True:
+                if await request.is_disconnected():
+                    break
+                with get_session() as session:
+                    max_upd = session.scalar(select(func.max(WatchItem.updated_at)))
+                    cnt = session.scalar(select(func.count(WatchItem.id))) or 0
+                    queued = (
+                        session.scalar(
+                            select(func.count(WatchItem.id)).where(
+                                WatchItem.research_status.in_(("queued", "researching"))
+                            )
+                        )
+                        or 0
+                    )
+                    hermes_run = session.scalar(select(func.max(HermesActivity.id))) or 0
+                sig = f"{max_upd}|{cnt}|{queued}|{hermes_run}"
+                if sig != last_sig:
+                    last_sig = sig
+                    yield f"event: sync\ndata: {json.dumps({'queued': int(queued), 'count': int(cnt)})}\n\n"
+                await asyncio.sleep(2.0)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/providers")
+    def get_providers(request: Request) -> dict:
+        with get_session() as session:
+            _require_caller(request, session)
             usages = session.scalars(select(ApiUsageLog)).all()
             usage_rows = [
                 {
@@ -866,8 +1615,9 @@ def create_app(
         return {"providers": list_providers(cfg), "usage": usage_rows}
 
     @app.get("/api/provider-gaps")
-    def get_provider_gaps() -> List[dict]:
+    def get_provider_gaps(request: Request) -> List[dict]:
         with get_session() as session:
+            _require_caller(request, session)
             gaps = session.scalars(
                 select(ProviderGap).order_by(ProviderGap.occurrences.desc())
             ).all()
@@ -888,12 +1638,13 @@ def create_app(
             ]
 
     @app.patch("/api/provider-gaps/{gap_id}")
-    def patch_provider_gap(gap_id: int, body: ProviderGapPatchRequest) -> dict:
+    def patch_provider_gap(gap_id: int, body: ProviderGapPatchRequest, request: Request) -> dict:
         allowed = {"open", "resolved", "waf_blocked"}
         new_status = body.status.strip().lower()
         if new_status not in allowed:
             raise HTTPException(status_code=400, detail=f"status must be one of {sorted(allowed)}")
         with get_session() as session:
+            _require_admin(request, session)
             gap = session.get(ProviderGap, gap_id)
             if not gap:
                 raise HTTPException(status_code=404, detail="Provider gap not found")
@@ -910,8 +1661,9 @@ def create_app(
             }
 
     @app.get("/api/hermes/status")
-    def get_hermes_status() -> dict:
+    def get_hermes_status(request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             return build_hermes_status_payload(session)
 
     @app.post("/api/hermes/activity")
@@ -968,7 +1720,6 @@ def create_app(
                 session.flush()
                 return build_hermes_status_payload(session)
 
-            # New running operation: close any stale running rows cleanly first
             for stale in session.scalars(
                 select(HermesActivity).where(HermesActivity.status == "running")
             ).all():
@@ -992,8 +1743,9 @@ def create_app(
             return payload
 
     @app.get("/api/stats")
-    def get_stats() -> dict:
+    def get_stats(request: Request) -> dict:
         with get_session() as session:
+            _require_caller(request, session)
             watches_total = session.scalar(select(func.count(WatchItem.id))) or 0
             watches_active = (
                 session.scalar(

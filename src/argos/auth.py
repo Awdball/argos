@@ -1,0 +1,317 @@
+"""Session cookies, invite links, email-free password recovery, and wishlist access helpers."""
+
+import base64
+from datetime import timedelta
+import hashlib
+import hmac
+import json
+import secrets
+from typing import Iterable, List, Optional, Set, Tuple
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from argos.config import Settings
+from argos.db import hash_password, verify_password
+from argos.models import (
+    AppSetting,
+    InviteLink,
+    PasswordResetToken,
+    RecoveryCode,
+    User,
+    WatchItem,
+    WatchItemShare,
+    WishlistClaim,
+    WishlistShare,
+    utcnow,
+)
+
+SESSION_COOKIE_NAME = "argos_session"
+VALID_WISHLIST_VISIBILITIES = ("private", "circle", "selected_users", "all_users")
+
+
+def hash_token(raw_token: str) -> str:
+    """Return a SHA-256 hex digest for an invite or reset token."""
+    return hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
+
+
+def normalize_recovery_code(code: str) -> str:
+    """Normalize a user-typed recovery code (case-insensitive, ignoring hyphens/spaces)."""
+    cleaned = "".join(ch for ch in (code or "").upper() if ch.isalnum())
+    return cleaned
+
+
+def get_session_secret(session: Session, settings: Settings) -> str:
+    """Return configured session signing secret or lazily persist one in app_settings."""
+    if settings.argos_session_secret:
+        return settings.argos_session_secret
+    row = session.get(AppSetting, "session_secret")
+    if row and row.value:
+        return row.value
+    generated = secrets.token_urlsafe(48)
+    session.add(AppSetting(key="session_secret", value=generated))
+    session.flush()
+    return generated
+
+
+def sign_session_cookie(user_id: int, secret: str, max_age_days: int = 14) -> str:
+    """Sign a compact HMAC-SHA256 browser session cookie payload."""
+    exp_ts = int((utcnow() + timedelta(days=max_age_days)).timestamp())
+    payload = json.dumps({"uid": user_id, "exp": exp_ts}, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def verify_session_cookie(token: str, secret: str) -> Optional[int]:
+    """Verify session cookie signature and expiry; return user_id or None."""
+    if not token or "." not in token:
+        return None
+    try:
+        b64, sig = token.split(".", 1)
+        expected = hmac.new(
+            secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        padded = b64 + "=" * (-len(b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        uid = int(data["uid"])
+        exp = int(data["exp"])
+        if exp < int(utcnow().timestamp()):
+            return None
+        return uid
+    except Exception:
+        return None
+
+
+def issue_recovery_codes(session: Session, user_id: int, count: int = 8) -> List[str]:
+    """Replace any existing unused/old recovery codes and return new plaintext codes once."""
+    existing = session.scalars(select(RecoveryCode).where(RecoveryCode.user_id == user_id)).all()
+    for row in existing:
+        session.delete(row)
+    session.flush()
+
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    plaintext_codes: List[str] = []
+    for _ in range(count):
+        raw = "".join(secrets.choice(alphabet) for _ in range(8))
+        formatted = f"{raw[:4]}-{raw[4:]}"
+        plaintext_codes.append(formatted)
+        session.add(
+            RecoveryCode(
+                user_id=user_id,
+                code_hash=hash_password(normalize_recovery_code(formatted)),
+            )
+        )
+    session.flush()
+    return plaintext_codes
+
+
+def consume_recovery_code(session: Session, user_id: int, candidate_code: str) -> bool:
+    """Verify and consume one unused recovery code for the user."""
+    norm = normalize_recovery_code(candidate_code)
+    if len(norm) < 6:
+        return False
+    rows = session.scalars(
+        select(RecoveryCode)
+        .where(RecoveryCode.user_id == user_id, RecoveryCode.used_at.is_(None))
+        .order_by(RecoveryCode.id.asc())
+    ).all()
+    for row in rows:
+        if verify_password(norm, row.code_hash):
+            row.used_at = utcnow()
+            session.flush()
+            return True
+    return False
+
+
+def count_remaining_recovery_codes(session: Session, user_id: int) -> int:
+    """Count unused recovery codes remaining for a user."""
+    rows = session.scalars(
+        select(RecoveryCode).where(
+            RecoveryCode.user_id == user_id, RecoveryCode.used_at.is_(None)
+        )
+    ).all()
+    return len(rows)
+
+
+def create_invite_link(
+    session: Session,
+    created_by_user_id: Optional[int],
+    label: str = "",
+    max_uses: int = 1,
+    expires_hours: Optional[int] = 168,
+    role_is_admin: bool = False,
+) -> Tuple[InviteLink, str]:
+    """Create a new invite link record and return (InviteLink, raw_token)."""
+    raw_token = f"argos_inv_{secrets.token_urlsafe(24)}"
+    expires_at = utcnow() + timedelta(hours=expires_hours) if expires_hours else None
+    invite = InviteLink(
+        token_hash=hash_token(raw_token),
+        label=label.strip()[:120],
+        created_by_user_id=created_by_user_id,
+        role_is_admin=role_is_admin,
+        max_uses=max(1, max_uses),
+        uses_count=0,
+        expires_at=expires_at,
+    )
+    session.add(invite)
+    session.flush()
+    return invite, raw_token
+
+
+def find_valid_invite(session: Session, raw_token: str) -> Optional[InviteLink]:
+    """Return active non-expired unexhausted InviteLink or None."""
+    if not raw_token:
+        return None
+    invite = session.scalar(
+        select(InviteLink).where(InviteLink.token_hash == hash_token(raw_token))
+    )
+    if not invite:
+        return None
+    now = utcnow()
+    if invite.revoked_at is not None:
+        return None
+    if invite.expires_at is not None and invite.expires_at < now:
+        return None
+    if invite.uses_count >= invite.max_uses:
+        return None
+    return invite
+
+
+def create_password_reset_token(
+    session: Session,
+    user_id: int,
+    created_by_user_id: Optional[int],
+    expires_minutes: int = 15,
+) -> Tuple[PasswordResetToken, str]:
+    """Create a single-use short-lived admin reset token for email-free password recovery."""
+    raw_token = f"argos_rst_{secrets.token_urlsafe(24)}"
+    row = PasswordResetToken(
+        user_id=user_id,
+        token_hash=hash_token(raw_token),
+        created_by_user_id=created_by_user_id,
+        expires_at=utcnow() + timedelta(minutes=max(1, expires_minutes)),
+    )
+    session.add(row)
+    session.flush()
+    return row, raw_token
+
+
+def find_valid_reset_token(session: Session, raw_token: str) -> Optional[PasswordResetToken]:
+    """Return active single-use PasswordResetToken or None."""
+    if not raw_token:
+        return None
+    row = session.scalar(
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(raw_token))
+    )
+    if not row or row.used_at is not None or row.expires_at < utcnow():
+        return None
+    return row
+
+
+def get_owner_circle_viewer_ids(session: Session, owner_user_id: int) -> Set[int]:
+    """Return viewer user IDs granted access to owner's wishlist circle."""
+    rows = session.scalars(
+        select(WishlistShare.viewer_user_id).where(WishlistShare.owner_user_id == owner_user_id)
+    ).all()
+    return set(rows)
+
+
+def set_owner_circle_viewer_ids(
+    session: Session, owner_user_id: int, viewer_ids: Iterable[int]
+) -> List[int]:
+    """Replace owner's default wishlist circle viewers."""
+    clean_ids = sorted({int(v) for v in viewer_ids if int(v) != owner_user_id})
+    existing = session.scalars(
+        select(WishlistShare).where(WishlistShare.owner_user_id == owner_user_id)
+    ).all()
+    for row in existing:
+        session.delete(row)
+    session.flush()
+    for vid in clean_ids:
+        session.add(WishlistShare(owner_user_id=owner_user_id, viewer_user_id=vid))
+    session.flush()
+    return clean_ids
+
+
+def set_item_share_viewer_ids(
+    session: Session, watch_item_id: int, owner_user_id: Optional[int], viewer_ids: Iterable[int]
+) -> List[int]:
+    """Replace explicit per-item wishlist viewer grants."""
+    clean_ids = sorted({int(v) for v in viewer_ids if owner_user_id is None or int(v) != owner_user_id})
+    existing = session.scalars(
+        select(WatchItemShare).where(WatchItemShare.watch_item_id == watch_item_id)
+    ).all()
+    for row in existing:
+        session.delete(row)
+    session.flush()
+    for vid in clean_ids:
+        session.add(WatchItemShare(watch_item_id=watch_item_id, viewer_user_id=vid))
+    session.flush()
+    return clean_ids
+
+
+def can_viewer_see_wishlist_item(
+    session: Session,
+    item: WatchItem,
+    viewer_user_id: Optional[int],
+    owner_circle_ids: Optional[Set[int]] = None,
+    item_share_ids: Optional[Set[int]] = None,
+) -> bool:
+    """Return True if viewer is permitted to see this wishlisted item."""
+    if not item.is_wishlisted or item.status == "archived":
+        return False
+    if viewer_user_id is None:
+        return False
+    if item.user_id == viewer_user_id:
+        return True
+    vis = (item.wishlist_visibility or "private").strip().lower()
+    if vis == "private":
+        return False
+    if vis == "all_users":
+        return True
+    if vis == "circle":
+        circle = (
+            owner_circle_ids
+            if owner_circle_ids is not None
+            else (get_owner_circle_viewer_ids(session, item.user_id) if item.user_id else set())
+        )
+        return viewer_user_id in circle
+    if vis == "selected_users":
+        explicit = (
+            item_share_ids
+            if item_share_ids is not None
+            else set(
+                session.scalars(
+                    select(WatchItemShare.viewer_user_id).where(
+                        WatchItemShare.watch_item_id == item.id
+                    )
+                ).all()
+            )
+        )
+        if explicit:
+            return viewer_user_id in explicit
+        circle = (
+            owner_circle_ids
+            if owner_circle_ids is not None
+            else (get_owner_circle_viewer_ids(session, item.user_id) if item.user_id else set())
+        )
+        return viewer_user_id in circle
+    return False
+
+
+def serialize_anonymous_claim_for_viewer(
+    item: WatchItem, claim: Optional[WishlistClaim], viewer_user_id: Optional[int]
+) -> Optional[dict]:
+    """Strictly omit claim state for the watch owner; expose anonymous status to buyers only."""
+    if viewer_user_id is None or item.user_id == viewer_user_id:
+        return None
+    is_claimed = claim is not None
+    return {
+        "is_claimed": is_claimed,
+        "claim_status": "Already claimed" if is_claimed else "Available",
+        "claimed_by_me": bool(claim is not None and claim.claimed_by_user_id == viewer_user_id),
+        "claimed_at": claim.claimed_at.isoformat() if (claim and claim.claimed_at) else None,
+    }

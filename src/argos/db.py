@@ -41,11 +41,15 @@ def get_engine() -> Engine:
 def ensure_schema_migrations(engine: Engine) -> None:
     """Apply lightweight idempotent column migrations for existing tables."""
     inspector = inspect(engine)
-    if "watch_items" not in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "watch_items" not in tables:
         return
+
     cols = {col["name"] for col in inspector.get_columns("watch_items")}
     binary_type = "BYTEA" if engine.dialect.name == "postgresql" else "BLOB"
+    bool_false = "FALSE" if engine.dialect.name == "postgresql" else "0"
     statements = []
+
     if "image_url" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
     if "image_data" not in cols:
@@ -57,13 +61,41 @@ def ensure_schema_migrations(engine: Engine) -> None:
     if "user_id" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN user_id INTEGER")
     if "watch_mode" not in cols:
-        statements.append("ALTER TABLE watch_items ADD COLUMN watch_mode VARCHAR(32) NOT NULL DEFAULT 'deal'")
+        statements.append(
+            "ALTER TABLE watch_items ADD COLUMN watch_mode VARCHAR(32) NOT NULL DEFAULT 'deal'"
+        )
     if "watch_url" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN watch_url TEXT NOT NULL DEFAULT ''")
     if "last_stock_state" not in cols:
-        statements.append("ALTER TABLE watch_items ADD COLUMN last_stock_state VARCHAR(32) NOT NULL DEFAULT 'unknown'")
-    if engine.dialect.name == "postgresql" and "users" in inspector.get_table_names():
-        statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
+        statements.append(
+            "ALTER TABLE watch_items ADD COLUMN last_stock_state VARCHAR(32) NOT NULL DEFAULT 'unknown'"
+        )
+    if "research_status" not in cols:
+        statements.append(
+            "ALTER TABLE watch_items ADD COLUMN research_status VARCHAR(32) NOT NULL DEFAULT 'ready'"
+        )
+    if "research_error" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN research_error TEXT NOT NULL DEFAULT ''")
+    if "is_wishlisted" not in cols:
+        statements.append(
+            f"ALTER TABLE watch_items ADD COLUMN is_wishlisted BOOLEAN NOT NULL DEFAULT {bool_false}"
+        )
+    if "wishlist_visibility" not in cols:
+        statements.append(
+            "ALTER TABLE watch_items ADD COLUMN wishlist_visibility VARCHAR(32) NOT NULL DEFAULT 'private'"
+        )
+    if "wishlist_notes" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN wishlist_notes TEXT NOT NULL DEFAULT ''")
+
+    if "users" in tables:
+        ucols = {col["name"] for col in inspector.get_columns("users")}
+        if "default_wishlist_visibility" not in ucols:
+            statements.append(
+                "ALTER TABLE users ADD COLUMN default_wishlist_visibility VARCHAR(32) NOT NULL DEFAULT 'private'"
+            )
+        if engine.dialect.name == "postgresql":
+            statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
+
     if statements:
         with engine.begin() as conn:
             for stmt in statements:
@@ -71,7 +103,7 @@ def ensure_schema_migrations(engine: Engine) -> None:
 
 
 def hash_password(password: str) -> str:
-    """Hash a user password using stdlib scrypt with random salt."""
+    """Hash a user password or recovery code using stdlib scrypt with random salt."""
     if not password:
         return ""
     salt = secrets.token_hex(16)
@@ -80,7 +112,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
-    """Verify a password against stored scrypt hash."""
+    """Verify a password or recovery code against a stored scrypt hash."""
     if not stored or not password or not stored.startswith("scrypt$"):
         return False
     try:
@@ -119,12 +151,11 @@ def ensure_default_admin(session: Session) -> User:
     unowned = session.scalars(select(WatchItem).where(WatchItem.user_id.is_(None))).all()
     for w in unowned:
         w.user_id = admin.id
-    session.flush()
     return admin
 
 
 def init_db(database_url: Optional[str] = None) -> None:
-    """Ensure tables, column migrations, and default user exist idempotently."""
+    """Create tables if missing, migrate columns, and seed default owner."""
     engine = configure_db(database_url) if database_url else get_engine()
     Base.metadata.create_all(engine)
     ensure_schema_migrations(engine)

@@ -1,6 +1,6 @@
 # Argos
 
-**A pluggable second-hand, first-hand, and direct in-stock intelligence engine (`v0.4.4`) with 4-stage AI-assisted item induction, family multi-user wishlists, a visual companion web app, and interactive Telegram alerts.**
+**A pluggable second-hand, first-hand, and direct in-stock intelligence engine (`v2.0.0`) with 4-stage AI-assisted item induction, family multi-user wishlists, a visual companion web app, and interactive Telegram alerts.**
 
 Argos watches arbitrary products (automotive parts, tools, firearms/outdoor gear, electronics, home goods) across local secondhand marketplaces, national marketplaces, trusted retailers, and direct out-of-stock product URLs.
 
@@ -47,6 +47,14 @@ docker run -d --name argos \
 * **14 Built-In Providers (Zero-Cost First):** Includes `stock_page`, `craigslist`, `reddit_classifieds`, `slickdeals`, `woot`, `autozone`, `homedepot`, `holley_refurb`, `salterracing`, `universal_retail` (`httpx` + `curl_cffi` + SearXNG/Exa/SerpApi + Patchright Chromium), `facebook_browser`, `bestbuy_browser`, `costco_browser`, and official `ebay` Browse API.
 * **Interactive Quiesce & Scrape Feedback Loop:** Telegram inline buttons and web UI controls record `Not Good Enough`, `Too Far`, `Good Deal, Bad Timing`, `Wrong Item`, `Expired / OOS`, `False Positive`, `Scrape Issue`, or `Bought / Archive`.
 * **Provider Gap Tracking & Hermes Integration:** Logs bot-blocked (`403`/`429`/`503`) sites, unstructured retail pages, and uncommon forum-recommended specialty shops into `provider_gaps` and tracks live Hermes agent operations via `/api/hermes/activity`.
+
+---
+
+
+* **Invite-Only Multi-User Accounts & Email-Free Recovery:** Issue single/multi-use invite links (`/invite/<token>`); users receive one-time recovery codes on registration plus admin 15-minute reset links (`/reset/<token>`)—no SMTP required.
+* **Private & Shared Wishlists with Anti-Spoiler Gift Claims:** Share specific wishlist items or your whole circle with friends and family, complete with live deal/price research and anonymous `"Already claimed"` purchase markers hidden from the recipient.
+* **React + TypeScript SPA & Split Web/Worker Runtime:** Fast web UI (`ARGOS_ROLE=web`) with instant background item research (`ARGOS_ROLE=worker`) and live Server-Sent Events (`/api/events`).
+* **Cross-Browser WebExtension (`extension/`):** Save products from Chrome, Firefox, and Safari via toolbar popup or right-click menu.
 
 ---
 

@@ -13,3 +13,5 @@ __pycache__
 *.pyc
 .env
 *.env
+frontend/node_modules
+extension/dist

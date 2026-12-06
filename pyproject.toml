@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argos"
-version = "0.4.4"
+version = "2.0.0"
 description = "Universal second-hand & first-hand deal-hunting intelligence framework with Hermes + Telegram integration."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -40,7 +40,7 @@ argos = "argos.main:run"
 where = ["src"]
 
 [tool.setuptools.package-data]
-argos = ["templates/*.html", "static/*"]
+argos = ["templates/*.html", "static/*", "static/dist/*", "static/dist/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
