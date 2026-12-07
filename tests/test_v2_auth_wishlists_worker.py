@@ -1016,3 +1016,117 @@ def test_public_edge_wishlist_snapshot_sanitization_rotation_and_edge_claims(tmp
         assert r_dis.status_code == 200
         assert r_dis.json()["enabled"] is False
         assert tok2 in deleted_tokens
+
+
+def test_public_edge_wishlist_ignores_rejected_and_expired_retail_junk(tmp_path):
+    from argos.models import Listing, PriceBenchmark, WatchItem
+    from argos.wishlist_edge import build_public_wishlist_snapshot
+
+    db_url = f"sqlite:///{tmp_path / 'wl_filter.db'}"
+    init_db(db_url)
+    with get_session() as s:
+        reed = s.query(User).filter_by(username="reed").one()
+        reed.public_wishlist_token = "wl_filter_tok"
+
+        item_rad = WatchItem(
+            user_id=reed.id,
+            name="DeWitts Dual SPAL Fan",
+            raw_request="DeWitts Dual SPAL Fan",
+            retail_baseline_usd=680.0,
+            new_deal_target_usd=520.0,
+            is_wishlisted=True,
+            wishlist_visibility="all_users",
+            status="active",
+        )
+        item_reg = WatchItem(
+            user_id=reed.id,
+            name="Aeromotive 13301",
+            raw_request="Aeromotive 13301",
+            retail_baseline_usd=243.0,
+            new_deal_target_usd=175.0,
+            is_wishlisted=True,
+            wishlist_visibility="all_users",
+            status="active",
+        )
+        s.add_all([item_rad, item_reg])
+        s.flush()
+
+        s.add_all([
+            Listing(
+                watch_item_id=item_rad.id,
+                provider="bestbuy_browser",
+                external_id="bb-junk",
+                url="https://www.bestbuy.com/product/subwoofer",
+                title="Passive Radiator Subwoofer",
+                price_usd=69.99,
+                landed_cost_usd=69.99,
+                condition="new",
+                deal_reason="missing_required_token",
+                state="ignored",
+            ),
+            Listing(
+                watch_item_id=item_rad.id,
+                provider="universal_retail",
+                external_id="amoretti-junk",
+                url="https://amoretti.com/products/orange-cream",
+                title="Orange Cream Flavoring",
+                price_usd=16.35,
+                landed_cost_usd=16.35,
+                condition="new",
+                deal_reason="ai_rejected:unrelated food flavoring",
+                state="ignored",
+            ),
+            Listing(
+                watch_item_id=item_rad.id,
+                provider="universal_retail",
+                external_id="expired-fan",
+                url="https://www.dewitts.com/products/expired-kit",
+                title="Expired Kit",
+                price_usd=499.0,
+                landed_cost_usd=499.0,
+                condition="new",
+                deal_reason="ok",
+                state="quiesced_expired",
+            ),
+            Listing(
+                watch_item_id=item_rad.id,
+                provider="universal_retail",
+                external_id="dewitts-valid",
+                url="https://www.dewitts.com/products/1967-1970-mustang-dual-12-fan-kit",
+                title="DeWitts Dual 12-inch SPAL Fan Kit",
+                price_usd=635.99,
+                landed_cost_usd=635.99,
+                condition="new",
+                location_text="DeWitts (Official)",
+                deal_reason="above_target:$635.99>$520.00",
+                state="ignored",
+            ),
+            Listing(
+                watch_item_id=item_reg.id,
+                provider="bestbuy_browser",
+                external_id="bb-junk-reg",
+                url="https://www.bestbuy.com/product/harness",
+                title="Radio Harness",
+                price_usd=12.49,
+                landed_cost_usd=12.49,
+                condition="new",
+                deal_reason="missing_required_token",
+                state="ignored",
+            ),
+            PriceBenchmark(
+                watch_item_id=item_reg.id,
+                source="speedwaymotors.com",
+                market_type="new",
+                price_usd=218.91,
+                url="https://www.speedwaymotors.com/Aeromotive-13301.html",
+                title="Aeromotive 13301",
+            ),
+        ])
+        s.flush()
+        snap = build_public_wishlist_snapshot(s, reed)
+
+    by_name = {it["name"]: it for it in snap["items"]}
+    assert by_name["DeWitts Dual SPAL Fan"]["buy_url"] == "https://www.dewitts.com/products/1967-1970-mustang-dual-12-fan-kit"
+    assert by_name["DeWitts Dual SPAL Fan"]["current_price_usd"] == 635.99
+    assert by_name["Aeromotive 13301"]["buy_url"] == "https://www.speedwaymotors.com/Aeromotive-13301.html"
+    assert by_name["Aeromotive 13301"]["current_price_usd"] == 218.91

@@ -7,6 +7,13 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from argos.companion import (
+    _HARD_REJECT_PREFIXES,
+    _RETAIL_PROVIDERS,
+    _SECONDHAND_PROVIDERS,
+    _is_listing_suppressed,
+    _is_valid_benchmark_price,
+)
 from argos.config import Settings
 from argos.db import get_session
 from argos.models import User, WatchItem, utcnow
@@ -15,12 +22,23 @@ logger = logging.getLogger(__name__)
 
 
 def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
-    """Extract only safe retail buy links (never local Craigslist/Facebook listings)."""
+    """Extract only matched, non-rejected retail buy links (never local/junk listings)."""
+    now_dt = utcnow()
+    listings = list(item.listings or [])
+    expired_urls = {
+        (lst.url or "").strip()
+        for lst in listings
+        if lst.state == "quiesced_expired" and (lst.url or "").strip()
+    }
     retail_listings = [
         lst
-        for lst in (item.listings or [])
-        if lst.provider in ("universal_retail", "bestbuy_browser", "costco_browser", "homedepot", "autozone", "holley_refurb", "salterracing", "stock_page")
-        and lst.state not in ("quiesced_wrong_item", "quiesced_false_positive", "out_of_stock")
+        for lst in listings
+        if lst.provider not in _SECONDHAND_PROVIDERS
+        and lst.provider != "reddit_classifieds"
+        and (lst.provider in _RETAIL_PROVIDERS or lst.condition == "new")
+        and lst.state != "out_of_stock"
+        and not _is_listing_suppressed(lst, now_dt)
+        and not (lst.deal_reason or "").startswith(_HARD_REJECT_PREFIXES)
         and (lst.url or "").startswith(("https://", "http://"))
         and lst.landed_cost_usd > 0
     ]
@@ -35,7 +53,10 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
     retail_bms = [
         b
         for b in (item.benchmarks or [])
-        if b.market_type == "new" and b.price_usd > 0 and (b.url or "").startswith(("https://", "http://"))
+        if b.market_type == "new"
+        and _is_valid_benchmark_price(b.price_usd, item.retail_baseline_usd)
+        and (b.url or "").strip() not in expired_urls
+        and (b.url or "").startswith(("https://", "http://"))
     ]
     if retail_bms:
         best_bm = min(retail_bms, key=lambda b: b.price_usd)
