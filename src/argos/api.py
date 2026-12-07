@@ -86,6 +86,11 @@ from argos.scheduler import (
 )
 from argos.notifier import build_alert_dispatcher, resolve_pushover_token, send_pushover_message, send_telegram_text
 from argos.telegram_bot import ArgosTelegramBot
+from argos.wishlist_edge import (
+    delete_public_wishlist_snapshot,
+    fetch_edge_claims,
+    sync_public_wishlist_for_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +242,12 @@ class WatchPatchRequest(BaseModel):
 class WishlistCircleRequest(BaseModel):
     default_wishlist_visibility: str = "private"
     viewer_ids: List[int] = Field(default_factory=list)
+
+
+class PublicWishlistShareRequest(BaseModel):
+    enabled: bool = True
+    rotate: bool = False
+    allow_claim: Optional[bool] = None
 
 
 class WishlistClaimRequest(BaseModel):
@@ -444,6 +455,26 @@ def create_app(
                 await bot.stop()
 
     app = FastAPI(title="Argos Deal Intelligence", version=__version__, lifespan=lifespan)
+
+    def _public_share_info(u: User) -> dict:
+        token = (getattr(u, "public_wishlist_token", "") or "").strip()
+        worker_url = (cfg.cf_wishlist_worker_url or "").strip().rstrip("/")
+        secret = (cfg.cf_wishlist_push_secret or "").strip()
+        return {
+            "enabled": bool(token),
+            "share_token": token,
+            "share_url": f"{worker_url}/?s={token}" if (token and worker_url) else "",
+            "allow_claim": bool(getattr(u, "public_wishlist_allow_claim", True)),
+            "worker_configured": bool(worker_url and secret),
+        }
+
+    async def _safe_sync_public_wishlist(owner_id: Optional[int]) -> None:
+        if owner_id is None:
+            return
+        try:
+            await sync_public_wishlist_for_user(owner_id, cfg)
+        except Exception as exc:
+            logger.warning("Public wishlist edge sync failed for user %s: %s", owner_id, exc)
 
     def _serialize_user(u: User, include_token: bool = False) -> dict:
         out = {
@@ -1209,10 +1240,16 @@ def create_app(
 
             if revoke_cf_access and target_email:
                 removed_email = target_email
+            public_wl_tok = (getattr(target, "public_wishlist_token", "") or "").strip()
             uname = target.username
             session.delete(target)
             session.flush()
 
+        if public_wl_tok:
+            try:
+                await delete_public_wishlist_snapshot(public_wl_tok, cfg)
+            except Exception as exc:
+                logger.warning("Failed to delete public wishlist for %s: %s", uname, exc)
         cf_removed = False
         if removed_email:
             try:
@@ -1568,7 +1605,7 @@ def create_app(
         }
 
     @app.patch("/api/items/{item_id}")
-    def patch_item(item_id: int, body: WatchPatchRequest, request: Request) -> dict:
+    async def patch_item(item_id: int, body: WatchPatchRequest, request: Request) -> dict:
         with get_session() as session:
             _require_caller(request, session)
             item = session.get(WatchItem, item_id)
@@ -1587,9 +1624,16 @@ def create_app(
             if viewer_ids is not None:
                 set_item_share_viewer_ids(session, item.id, item.user_id, viewer_ids)
             item.updated_at = utcnow()
+            owner_id = item.user_id
+            touches_wishlist = any(
+                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
+            )
             session.flush()
             session.refresh(item)
-            return _serialize_item(item, include_details=True)
+            serialized = _serialize_item(item, include_details=True)
+        if touches_wishlist:
+            await _safe_sync_public_wishlist(owner_id)
+        return serialized
 
     @app.post("/api/items/{item_id}/benchmarks")
     def add_item_benchmark(item_id: int, body: BenchmarkRequest, request: Request) -> dict:
@@ -1664,15 +1708,18 @@ def create_app(
             }
 
     @app.delete("/api/items/{item_id}")
-    def delete_item(item_id: int, request: Request) -> dict:
+    async def delete_item(item_id: int, request: Request) -> dict:
         with get_session() as session:
             _require_caller(request, session)
             item = session.get(WatchItem, item_id)
             if not item:
                 raise HTTPException(status_code=404, detail="Watch item not found")
             _assert_item_owner_or_admin(item, request)
+            owner_id = item.user_id if item.is_wishlisted else None
             session.delete(item)
-            return {"deleted": item_id}
+        if owner_id is not None:
+            await _safe_sync_public_wishlist(owner_id)
+        return {"deleted": item_id}
 
     @app.post("/api/items/reinduct-all")
     async def api_reinduct_all(request: Request, status: str = Query(default="active")) -> dict:
@@ -1806,7 +1853,8 @@ def create_app(
         )
 
     @app.get("/api/wishlists")
-    def get_wishlists(request: Request) -> dict:
+    async def get_wishlists(request: Request) -> dict:
+        owner_tokens: Dict[int, str] = {}
         with get_session() as session:
             caller = _require_caller(request, session)
             payload = build_wishlist_payload(session, cfg, viewer_user_id=caller.id)
@@ -1816,7 +1864,70 @@ def create_app(
                 for u in users
                 if u.id != caller.id
             ]
-            return payload
+            payload["public_share"] = _public_share_info(caller)
+            for u in users:
+                if u.id != caller.id:
+                    tok = (getattr(u, "public_wishlist_token", "") or "").strip()
+                    if tok:
+                        owner_tokens[u.id] = tok
+
+        # Merge anonymous public edge claims ONLY into other owners' shared items (never caller's own!)
+        for group in payload.get("shared") or []:
+            owner_id = (group.get("owner") or {}).get("id")
+            tok = owner_tokens.get(owner_id)
+            if not tok:
+                continue
+            edge_claimed_ids = await fetch_edge_claims(tok, cfg)
+            if not edge_claimed_ids:
+                continue
+            for it in group.get("items") or []:
+                if it.get("id") in edge_claimed_ids and not (it.get("claim") or {}).get("is_claimed"):
+                    it["claim"] = {
+                        "is_claimed": True,
+                        "claim_status": "Already claimed anonymously",
+                        "claimed_by_me": False,
+                        "claimed_at": None,
+                    }
+        return payload
+
+    @app.post("/api/wishlists/public-share")
+    async def post_wishlist_public_share(
+        body: PublicWishlistShareRequest, request: Request
+    ) -> dict:
+        old_token = ""
+        enable_sync = False
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            caller_id = caller.id
+            cur_tok = (getattr(caller, "public_wishlist_token", "") or "").strip()
+            if body.allow_claim is not None:
+                caller.public_wishlist_allow_claim = bool(body.allow_claim)
+            if not body.enabled:
+                old_token = cur_tok
+                caller.public_wishlist_token = ""
+            else:
+                if body.rotate or not cur_tok:
+                    old_token = cur_tok
+                    caller.public_wishlist_token = f"wl_{secrets.token_urlsafe(18)}"
+                enable_sync = True
+            session.flush()
+            info = _public_share_info(caller)
+
+        if old_token:
+            try:
+                await delete_public_wishlist_snapshot(old_token, cfg)
+            except Exception as exc:
+                logger.warning("Failed deleting old public wishlist snapshot: %s", exc)
+        if enable_sync:
+            try:
+                info["synced"] = await sync_public_wishlist_for_user(caller_id, cfg)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=502, detail=f"Could not sync wishlist to Cloudflare Worker: {exc}"
+                ) from exc
+        else:
+            info["synced"] = True
+        return info
 
     @app.put("/api/wishlists/circle")
     def update_wishlist_circle(body: WishlistCircleRequest, request: Request) -> dict:
@@ -1834,7 +1945,7 @@ def create_app(
             }
 
     @app.post("/api/wishlists/items/{item_id}/claim")
-    def claim_wishlist_item(item_id: int, body: WishlistClaimRequest, request: Request) -> dict:
+    async def claim_wishlist_item(item_id: int, body: WishlistClaimRequest, request: Request) -> dict:
         with get_session() as session:
             caller = _require_caller(request, session)
             item = session.get(WatchItem, item_id)
@@ -1860,12 +1971,15 @@ def create_app(
                 claimed_by_user_id=caller.id,
                 note=body.note.strip(),
             )
+            owner_id = item.user_id
             session.add(claim)
             session.flush()
-            return serialize_anonymous_claim_for_viewer(item, claim, caller.id) or {}
+            out = serialize_anonymous_claim_for_viewer(item, claim, caller.id) or {}
+        await _safe_sync_public_wishlist(owner_id)
+        return out
 
     @app.delete("/api/wishlists/items/{item_id}/claim")
-    def unclaim_wishlist_item(item_id: int, request: Request) -> dict:
+    async def unclaim_wishlist_item(item_id: int, request: Request) -> dict:
         with get_session() as session:
             caller = _require_caller(request, session)
             item = session.get(WatchItem, item_id)
@@ -1880,9 +1994,11 @@ def create_app(
                 return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
             if existing.claimed_by_user_id != caller.id:
                 raise HTTPException(status_code=403, detail="Only the buyer who claimed can unclaim")
+            owner_id = item.user_id
             session.delete(existing)
             session.flush()
-            return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
+        await _safe_sync_public_wishlist(owner_id)
+        return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
 
     @app.get("/api/events")
     async def sse_events(request: Request):

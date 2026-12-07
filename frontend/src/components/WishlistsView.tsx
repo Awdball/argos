@@ -16,6 +16,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
   const [defaultVis, setDefaultVis] = useState<WishlistVisibility>("private");
   const [circleIds, setCircleIds] = useState<number[]>([]);
   const [savingCircle, setSavingCircle] = useState(false);
+  const [savingPublic, setSavingPublic] = useState(false);
 
   async function loadWishlists() {
     try {
@@ -69,6 +70,28 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
       notify(err instanceof Error ? err.message : "Failed to save wishlist settings");
     } finally {
       setSavingCircle(false);
+    }
+  }
+
+  async function updatePublicShare(opts: { enabled: boolean; rotate?: boolean; allow_claim?: boolean }) {
+    setSavingPublic(true);
+    try {
+      await apiJson("/api/wishlists/public-share", {
+        method: "POST",
+        body: JSON.stringify(opts),
+      });
+      notify(
+        !opts.enabled
+          ? "Public wishlist link disabled."
+          : opts.rotate
+            ? "Generated a new public wishlist link (old link revoked)."
+            : "Public wishlist link updated."
+      );
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update public share link");
+    } finally {
+      setSavingPublic(false);
     }
   }
 
@@ -266,7 +289,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
               >
                 <option value="private">Private (only me)</option>
                 <option value="circle">My Shared Circle</option>
-                <option value="all_users">All Argos members</option>
+                <option value="all_users">Everyone (Members + Public Link)</option>
               </select>
             </div>
           </div>
@@ -305,6 +328,93 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
               {savingCircle ? "Saving..." : "Save wishlist sharing"}
             </button>
           </div>
+
+          {data?.public_share?.worker_configured ? (
+            <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--border)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: "0.94rem" }}>Public Share Link (No Login Required)</strong>
+                  <p style={{ margin: "0.2rem 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                    Includes only items set to <strong>Everyone</strong> visibility — never your email, ZIP, or local deals.
+                  </p>
+                </div>
+                {data.public_share.enabled ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={savingPublic}
+                    onClick={() => void updatePublicShare({ enabled: false })}
+                  >
+                    Disable Link
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-teal"
+                    disabled={savingPublic}
+                    onClick={() =>
+                      void updatePublicShare({
+                        enabled: true,
+                        allow_claim: data.public_share?.allow_claim ?? true,
+                      })
+                    }
+                  >
+                    {savingPublic ? "Enabling..." : "Enable Public Link"}
+                  </button>
+                )}
+              </div>
+
+              {data.public_share.enabled && data.public_share.share_url ? (
+                <div style={{ marginTop: "0.65rem", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label="Public wishlist share URL"
+                      value={data.public_share.share_url}
+                      className="mono"
+                      style={{ flex: "1 1 260px", fontSize: "0.82rem" }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(data.public_share?.share_url || "");
+                        notify("Public wishlist link copied.");
+                      }}
+                    >
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={savingPublic}
+                      onClick={() =>
+                        void updatePublicShare({
+                          enabled: true,
+                          rotate: true,
+                          allow_claim: data.public_share?.allow_claim,
+                        })
+                      }
+                    >
+                      Rotate Link
+                    </button>
+                  </div>
+                  <label className="checkbox-row" style={{ fontSize: "0.84rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={data.public_share.allow_claim}
+                      disabled={savingPublic}
+                      onChange={(e) =>
+                        void updatePublicShare({ enabled: true, allow_claim: e.target.checked })
+                      }
+                    />
+                    Allow non-logged-in visitors to claim gifts anonymously
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {!data?.mine.length ? (

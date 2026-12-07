@@ -894,3 +894,125 @@ async def test_locale_metro_resolution_alert_isolation_and_proart_spark_matching
         monkeypatch.setattr(bot, "_send_safe", fake_send_safe)
         assert await bot.send_deal_alert(wid, lid, "new_deal") is None
         assert sent_chats == []
+
+
+def test_public_edge_wishlist_snapshot_sanitization_rotation_and_edge_claims(tmp_path, monkeypatch):
+    from argos.models import WatchItem
+
+    snapshots = {}
+    deleted_tokens = []
+    edge_claims = {}
+
+    async def fake_put_sync(user_id: int, settings):
+        from argos.wishlist_edge import build_public_wishlist_snapshot
+        with get_session() as s:
+            u = s.get(User, user_id)
+            snap = build_public_wishlist_snapshot(s, u)
+            snapshots[u.public_wishlist_token] = snap
+        return True
+
+    async def fake_delete(token: str, settings):
+        deleted_tokens.append(token)
+        snapshots.pop(token, None)
+        return True
+
+    async def fake_fetch_claims(token: str, settings):
+        return set(edge_claims.get(token, set()))
+
+    monkeypatch.setattr("argos.api.sync_public_wishlist_for_user", fake_put_sync)
+    monkeypatch.setattr("argos.api.delete_public_wishlist_snapshot", fake_delete)
+    monkeypatch.setattr("argos.api.fetch_edge_claims", fake_fetch_claims)
+
+    app, cfg = _make_auth_client(tmp_path)
+    cfg.cf_wishlist_worker_url = "https://argos-wishlists.awdball.workers.dev"
+    cfg.cf_wishlist_push_secret = "wl-secret"
+
+    with TestClient(app) as client:
+        with get_session() as s:
+            reed = s.query(User).filter_by(username="reed").one()
+            reed.home_postal = "76227"
+            reed.home_city = "Aubrey, TX"
+            reed.email = "zero.wrx@gmail.com"
+            reed_tok = reed.api_token
+            friend = User(
+                username="friend",
+                display_name="Friend",
+                api_token="tok_friend_wl",
+                locale_configured=True,
+            )
+            s.add(friend)
+            s.flush()
+            pub_item = WatchItem(
+                user_id=reed.id,
+                name="Public Gift",
+                raw_request="public gift",
+                category="tools",
+                retail_baseline_usd=150.0,
+                new_deal_target_usd=120.0,
+                is_wishlisted=True,
+                wishlist_visibility="all_users",
+                wishlist_notes="Size Large",
+                image_url="https://example.com/img.jpg",
+            )
+            priv_item = WatchItem(
+                user_id=reed.id,
+                name="Circle Only Gift",
+                raw_request="circle gift",
+                category="tools",
+                is_wishlisted=True,
+                wishlist_visibility="circle",
+            )
+            s.add_all([pub_item, priv_item])
+            s.flush()
+            pub_id = pub_item.id
+
+        # 1. Enable public share -> sanitized snapshot excludes Circle/Private & PII
+        r_en = client.post(
+            "/api/wishlists/public-share",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"enabled": True, "allow_claim": True},
+        )
+        assert r_en.status_code == 200
+        tok1 = r_en.json()["share_token"]
+        assert tok1.startswith("wl_")
+        assert r_en.json()["share_url"] == f"https://argos-wishlists.awdball.workers.dev/?s={tok1}"
+
+        snap = snapshots[tok1]
+        assert "Reed" in snap["owner_name"]
+        assert "76227" not in str(snap)
+        assert "zero.wrx@gmail.com" not in str(snap)
+        assert [i["name"] for i in snap["items"]] == ["Public Gift"]
+        assert snap["items"][0]["wishlist_notes"] == "Size Large"
+
+        # 2. Simulate anonymous claim on Cloudflare edge:
+        #    - Owner (Reed) NEVER sees claim on 'mine' (anti-spoiler)
+        #    - Logged-in Friend DOES see 'Already claimed anonymously' on 'shared'
+        edge_claims[tok1] = {pub_id}
+        wl_reed = client.get("/api/wishlists", headers={"Authorization": f"Bearer {reed_tok}"}).json()
+        assert all("claim" not in it or it.get("claim") is None for it in wl_reed["mine"])
+
+        wl_friend = client.get("/api/wishlists", headers={"Authorization": "Bearer tok_friend_wl"}).json()
+        shared_items = wl_friend["shared"][0]["items"]
+        assert shared_items[0]["claim"]["is_claimed"] is True
+
+        # 3. Rotate revokes old token and creates a new token
+        r_rot = client.post(
+            "/api/wishlists/public-share",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"enabled": True, "rotate": True},
+        )
+        assert r_rot.status_code == 200
+        tok2 = r_rot.json()["share_token"]
+        assert tok2 != tok1
+        assert tok1 in deleted_tokens
+        assert tok2 in snapshots
+
+        # 4. Disable deletes snapshot cleanly
+        r_dis = client.post(
+            "/api/wishlists/public-share",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"enabled": False},
+        )
+        assert r_dis.status_code == 200
+        assert r_dis.json()["enabled"] is False
+        assert tok2 in deleted_tokens

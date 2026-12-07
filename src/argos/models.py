@@ -67,6 +67,8 @@ class User(Base):
     default_wishlist_visibility: Mapped[str] = mapped_column(
         String(32), default="private", nullable=False
     )
+    public_wishlist_token: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    public_wishlist_allow_claim: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 

@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     cf_access_policy_id: str = ""
     cf_invite_worker_url: str = ""
     cf_invite_hmac_secret: str = ""
+    cf_wishlist_worker_url: str = ""
+    cf_wishlist_push_secret: str = ""
 
     port: int = 8080
     argos_api_key: str = ""

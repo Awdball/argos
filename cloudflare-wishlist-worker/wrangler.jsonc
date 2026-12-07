@@ -1,0 +1,15 @@
+{
+  "name": "argos-wishlists",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "55ad8c765f2bc63cebb0469c08f31915",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {},
+  "kv_namespaces": [
+    {
+      "binding": "WISHLISTS_KV",
+      "id": "4d8f48b375e4448cbd1f41bd4cdcad7c"
+    }
+  ]
+}

@@ -767,6 +767,9 @@ class SchedulerService:
                         )
                     if pruned:
                         logger.info("Auto-pruned %d inactive invite link(s).", pruned)
+                    from argos.wishlist_edge import sync_all_public_wishlists
+
+                    await sync_all_public_wishlists(self.settings)
             except Exception as exc:
                 logger.exception("Scheduler tick error: %s", exc)
             try:

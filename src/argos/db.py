@@ -107,6 +107,10 @@ def ensure_schema_migrations(engine: Engine) -> None:
             statements.append("ALTER TABLE users ADD COLUMN pushover_user_key VARCHAR(64) NOT NULL DEFAULT ''")
         if "pushover_api_token" not in ucols:
             statements.append("ALTER TABLE users ADD COLUMN pushover_api_token VARCHAR(64) NOT NULL DEFAULT ''")
+        if "public_wishlist_token" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN public_wishlist_token VARCHAR(64) NOT NULL DEFAULT ''")
+        if "public_wishlist_allow_claim" not in ucols:
+            statements.append(f"ALTER TABLE users ADD COLUMN public_wishlist_allow_claim BOOLEAN NOT NULL DEFAULT {bool_true}")
         if "pushover_device" not in ucols:
             statements.append("ALTER TABLE users ADD COLUMN pushover_device VARCHAR(64) NOT NULL DEFAULT ''")
         if engine.dialect.name == "postgresql":

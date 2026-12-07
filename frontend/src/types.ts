@@ -185,6 +185,13 @@ export interface WishlistPayload {
   circle_viewer_ids: number[];
   default_wishlist_visibility: WishlistVisibility;
   shareable_users: Array<{ id: number; username: string; display_name: string }>;
+  public_share?: {
+    enabled: boolean;
+    share_token: string;
+    share_url: string;
+    allow_claim: boolean;
+    worker_configured: boolean;
+  };
 }
 
 export interface InviteRecord {
