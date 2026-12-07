@@ -12,6 +12,9 @@ export interface UserProfile {
   facebook_city_slug: string;
   locale_configured: boolean;
   telegram_chat_id?: number | null;
+  pushover_user_key?: string;
+  pushover_device?: string;
+  has_pushover_api_token?: boolean;
   default_wishlist_visibility: WishlistVisibility;
   created_at?: string | null;
 }
@@ -24,6 +27,12 @@ export interface AuthState {
   auth_method: string;
   user: UserProfile | null;
   remaining_recovery_codes: number;
+  notifications?: {
+    pushover_enabled: boolean;
+    pushover_server_app_configured: boolean;
+    telegram_bot_configured: boolean;
+    telegram_bot_handle: string;
+  };
 }
 
 export interface DealListing {
@@ -188,5 +197,6 @@ export interface InviteRecord {
   expires_at?: string | null;
   revoked_at?: string | null;
   created_at?: string | null;
+  status?: string;
   is_active: boolean;
 }

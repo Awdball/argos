@@ -11,6 +11,7 @@ from argos.config import get_settings
 from argos.db import init_db
 from argos.providers.registry import load_all_providers
 from argos.scheduler import SchedulerService
+from argos.notifier import build_alert_dispatcher
 from argos.telegram_bot import ArgosTelegramBot
 
 
@@ -21,7 +22,7 @@ async def _run_worker() -> None:
     init_db(cfg.database_url)
     bot = ArgosTelegramBot(cfg)
     scheduler = SchedulerService(
-        cfg, alert_cb=bot.send_deal_alert if bot.is_enabled else None
+        cfg, alert_cb=build_alert_dispatcher(cfg, bot=bot)
     )
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

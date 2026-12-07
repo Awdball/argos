@@ -29,7 +29,11 @@ from argos.auth import (
     find_valid_reset_token,
     get_session_secret,
     issue_recovery_codes,
+    invite_status_label,
     list_cf_access_allow_emails,
+    protected_admin_emails,
+    prune_inactive_invites,
+    remove_cf_access_allow_email,
     resolve_or_provision_cf_user,
     serialize_anonymous_claim_for_viewer,
     set_item_share_viewer_ids,
@@ -62,6 +66,7 @@ from argos.models import (
     ApiUsageLog,
     HermesActivity,
     InviteLink,
+    PasswordResetToken,
     Listing,
     PriceBenchmark,
     ProviderGap,
@@ -79,6 +84,7 @@ from argos.scheduler import (
     ingest_external_listing,
     run_item_scan_now,
 )
+from argos.notifier import build_alert_dispatcher, resolve_pushover_token, send_pushover_message, send_telegram_text
 from argos.telegram_bot import ArgosTelegramBot
 
 logger = logging.getLogger(__name__)
@@ -112,12 +118,19 @@ class UserPatchRequest(BaseModel):
     craigslist_site: Optional[str] = None
     facebook_city_slug: Optional[str] = None
     telegram_chat_id: Optional[int] = None
+    pushover_user_key: Optional[str] = None
+    pushover_api_token: Optional[str] = None
+    pushover_device: Optional[str] = None
     default_wishlist_visibility: Optional[str] = None
     locale_configured: Optional[bool] = None
 
 
 class AllowEmailRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
+
+
+class TestNotificationRequest(BaseModel):
+    channel: str = Field(..., pattern="^(pushover|telegram)$")
 
 
 class LoginRequest(BaseModel):
@@ -410,7 +423,7 @@ def create_app(
     cfg = settings or get_settings()
     bot = ArgosTelegramBot(cfg)
     scheduler = SchedulerService(
-        cfg, alert_cb=bot.send_deal_alert if bot.is_enabled else None
+        cfg, alert_cb=build_alert_dispatcher(cfg, bot=bot)
     )
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
@@ -447,6 +460,9 @@ def create_app(
             "facebook_city_slug": u.facebook_city_slug,
             "locale_configured": bool(getattr(u, "locale_configured", True)),
             "telegram_chat_id": u.telegram_chat_id,
+            "pushover_user_key": getattr(u, "pushover_user_key", ""),
+            "pushover_device": getattr(u, "pushover_device", ""),
+            "has_pushover_api_token": bool(getattr(u, "pushover_api_token", "")),
             "default_wishlist_visibility": getattr(u, "default_wishlist_visibility", "private"),
             "created_at": u.created_at.isoformat() if u.created_at else None,
         }
@@ -700,6 +716,12 @@ def create_app(
                 "auth_method": getattr(request.state, "auth_method", "none"),
                 "user": _serialize_user(user) if user else None,
                 "remaining_recovery_codes": rem,
+                "notifications": {
+                    "pushover_enabled": cfg.enable_pushover,
+                    "pushover_server_app_configured": bool(cfg.pushover_app_token.strip()),
+                    "telegram_bot_configured": bool(cfg.telegram_bot_token.strip()),
+                    "telegram_bot_handle": "@awdargos_bot",
+                },
             }
 
     @app.post("/api/auth/login")
@@ -784,11 +806,8 @@ def create_app(
                     "expires_at": r.expires_at.isoformat() if r.expires_at else None,
                     "revoked_at": r.revoked_at.isoformat() if r.revoked_at else None,
                     "created_at": r.created_at.isoformat() if r.created_at else None,
-                    "is_active": bool(
-                        r.revoked_at is None
-                        and r.uses_count < r.max_uses
-                        and (r.expires_at is None or r.expires_at >= now)
-                    ),
+                    "status": invite_status_label(r, now),
+                    "is_active": invite_status_label(r, now) == "active",
                 }
                 for r in rows
             ]
@@ -841,9 +860,15 @@ def create_app(
     @app.get("/api/cloudflare/allow-emails")
     async def get_cloudflare_allow_emails(request: Request) -> dict:
         with get_session() as session:
-            _require_admin(request, session)
+            caller = _require_admin(request, session)
+            caller_email = (caller.email or "").strip().lower()
         try:
-            return await list_cf_access_allow_emails(cfg)
+            res = await list_cf_access_allow_emails(cfg)
+            protected = set(protected_admin_emails(cfg))
+            if caller_email:
+                protected.add(caller_email)
+            res["protected_emails"] = sorted(protected)
+            return res
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
 
@@ -859,22 +884,78 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
 
+    @app.delete("/api/cloudflare/allow-email")
+    async def delete_cloudflare_allow_email(
+        request: Request, email: str = Query(..., min_length=3, max_length=255)
+    ) -> dict:
+        clean_email = email.strip().lower()
+        if "@" not in clean_email:
+            raise HTTPException(status_code=400, detail="Invalid email address")
+        with get_session() as session:
+            caller = _require_admin(request, session)
+            caller_email = (caller.email or "").strip().lower()
+        protected = set(protected_admin_emails(cfg))
+        if caller_email:
+            protected.add(caller_email)
+        if clean_email in protected:
+            raise HTTPException(status_code=400, detail="Cannot remove protected admin email")
+        try:
+            return await remove_cf_access_allow_email(clean_email, cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
+
+    @app.delete("/api/invites/cleanup")
+    def cleanup_inactive_invites(request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+            deleted = prune_inactive_invites(session, older_than_days=0)
+            return {"deleted": deleted}
+
     @app.delete("/api/invites/{invite_id}")
-    async def revoke_invite(invite_id: int, request: Request) -> dict:
+    async def revoke_invite(
+        invite_id: int, request: Request, purge: bool = Query(default=False)
+    ) -> dict:
+        now_dt = utcnow()
+        cleanup_email: Optional[str] = None
         with get_session() as session:
             _require_admin(request, session)
             invite = session.get(InviteLink, invite_id)
             if not invite:
                 raise HTTPException(status_code=404, detail="Invite not found")
-            invite.revoked_at = utcnow()
             jti = invite.token_hash[:16]
+            invited_em = (invite.invited_email or "").strip().lower()
+            invite.revoked_at = now_dt
+            if purge:
+                session.delete(invite)
             session.flush()
+            if invited_em and invited_em not in protected_admin_emails(cfg):
+                owned_user = session.scalar(select(User).where(func.lower(User.email) == invited_em))
+                other_active = any(
+                    invite_status_label(other, now_dt) == "active"
+                    for other in session.scalars(
+                        select(InviteLink).where(
+                            InviteLink.id != invite_id,
+                            func.lower(InviteLink.invited_email) == invited_em,
+                        )
+                    ).all()
+                )
+                if owned_user is None and not other_active:
+                    cleanup_email = invited_em
+
         worker_revoked = False
         try:
             worker_revoked = await revoke_worker_invite(jti, cfg)
         except Exception as exc:
             logger.warning("Failed to propagate invite revoke (%s) to Worker: %s", jti, exc)
-        return {"revoked": invite_id, "worker_revoked": worker_revoked}
+
+        cf_removed = False
+        if cleanup_email:
+            try:
+                res = await remove_cf_access_allow_email(cleanup_email, cfg)
+                cf_removed = bool(res.get("removed") and not res.get("already_absent"))
+            except Exception as exc:
+                logger.warning("Failed to remove revoked invite email %s from CF Access: %s", cleanup_email, exc)
+        return {"revoked": invite_id, "worker_revoked": worker_revoked, "cf_access_removed": cf_removed}
 
     @app.get("/api/invites/{raw_token}")
     def preview_invite(raw_token: str, request: Request) -> dict:
@@ -1082,6 +1163,9 @@ def create_app(
             u = session.get(User, user_id)
             if not u:
                 raise HTTPException(status_code=404, detail="User not found")
+            for po_field in ("pushover_user_key", "pushover_api_token", "pushover_device"):
+                if po_field in updates:
+                    updates[po_field] = str(updates[po_field] or "").strip()[:64]
             if "password" in updates:
                 pw = str(updates.pop("password") or "")
                 u.password_hash = hash_password(pw) if pw else ""
@@ -1097,6 +1181,99 @@ def create_app(
                 u.locale_configured = True
             session.flush()
             return _serialize_user(u)
+
+    @app.delete("/api/users/{user_id}")
+    async def delete_user(
+        user_id: int, request: Request, revoke_cf_access: bool = Query(default=True)
+    ) -> dict:
+        removed_email: Optional[str] = None
+        deleted_watches = 0
+        with get_session() as session:
+            caller = _require_admin(request, session)
+            if caller.id == user_id:
+                raise HTTPException(status_code=400, detail="Cannot delete your own account")
+            target = session.get(User, user_id)
+            if not target:
+                raise HTTPException(status_code=404, detail="User not found")
+            target_email = (target.email or "").strip().lower()
+            if target.is_admin or (target_email and target_email in protected_admin_emails(cfg)):
+                raise HTTPException(status_code=400, detail="Cannot delete admin account")
+
+            for item in session.scalars(select(WatchItem).where(WatchItem.user_id == target.id)).all():
+                session.delete(item)
+                deleted_watches += 1
+            for inv in session.scalars(select(InviteLink).where(InviteLink.created_by_user_id == target.id)).all():
+                inv.created_by_user_id = None
+            for rst in session.scalars(select(PasswordResetToken).where(PasswordResetToken.created_by_user_id == target.id)).all():
+                rst.created_by_user_id = None
+
+            if revoke_cf_access and target_email:
+                removed_email = target_email
+            uname = target.username
+            session.delete(target)
+            session.flush()
+
+        cf_removed = False
+        if removed_email:
+            try:
+                res = await remove_cf_access_allow_email(removed_email, cfg)
+                cf_removed = bool(res.get("removed"))
+            except Exception as exc:
+                logger.warning("Failed to remove deleted user %s from Cloudflare Access: %s", removed_email, exc)
+        return {
+            "deleted_user_id": user_id,
+            "username": uname,
+            "deleted_watches": deleted_watches,
+            "cf_access_removed": cf_removed,
+        }
+
+    @app.post("/api/notifications/test")
+    async def post_test_notification(body: TestNotificationRequest, request: Request) -> dict:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            tg_chat = caller.telegram_chat_id
+            po_user = (getattr(caller, "pushover_user_key", "") or "").strip()
+            po_token = resolve_pushover_token(caller, cfg)
+            po_device = (getattr(caller, "pushover_device", "") or "").strip()
+            uname = caller.username
+
+        if body.channel == "pushover":
+            if not cfg.enable_pushover:
+                raise HTTPException(status_code=400, detail="Pushover notifications are disabled on the server")
+            if not po_user:
+                raise HTTPException(status_code=400, detail="Enter your Pushover User Key first")
+            if not po_token:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Enter a Pushover Application API Token (or configure PUSHOVER_APP_TOKEN on the server)",
+                )
+            try:
+                await send_pushover_message(
+                    user_key=po_user,
+                    app_token=po_token,
+                    title="Argos Test Notification",
+                    message=f"Pushover is connected for @{uname}. Deal alerts will appear here.",
+                    url=_base_origin(request, cfg),
+                    url_title="Open Argos",
+                    device=po_device,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            return {"ok": True, "channel": "pushover"}
+
+        if not tg_chat:
+            raise HTTPException(status_code=400, detail="Enter your Telegram Chat ID first")
+        if not cfg.telegram_bot_token.strip():
+            raise HTTPException(status_code=400, detail="Telegram bot token is not configured on the server")
+        try:
+            await send_telegram_text(
+                cfg.telegram_bot_token,
+                int(tg_chat),
+                f"🛡 <b>Argos Test Notification</b>\nTelegram alerts are connected for <code>@{uname}</code>.",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"ok": True, "channel": "telegram"}
 
     @app.get("/api/extension/bootstrap")
     def get_extension_bootstrap(request: Request) -> dict:
@@ -1560,7 +1737,7 @@ def create_app(
             return await run_item_scan_now(
                 item_id,
                 settings=cfg,
-                alert_cb=bot.send_deal_alert if bot.is_enabled else None,
+                alert_cb=build_alert_dispatcher(cfg, bot=bot),
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1618,7 +1795,7 @@ def create_app(
             raw=raw,
             settings=cfg,
             watch_item_id=body.watch_item_id,
-            alert_cb=bot.send_deal_alert if bot.is_enabled else None,
+            alert_cb=build_alert_dispatcher(cfg, bot=bot),
         )
 
     @app.get("/api/wishlists")

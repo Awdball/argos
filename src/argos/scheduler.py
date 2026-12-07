@@ -669,6 +669,7 @@ class SchedulerService:
         self._task: Optional[asyncio.Task] = None
         self._research_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
+        self._last_prune_at: Optional[datetime] = None
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -740,6 +741,20 @@ class SchedulerService:
         while not self._stop_event.is_set():
             try:
                 await self.run_due_checks()
+                now_prune = utcnow()
+                if (
+                    self.settings.invite_autoprune_days > 0
+                    and (self._last_prune_at is None or (now_prune - self._last_prune_at) >= timedelta(hours=6))
+                ):
+                    from argos.auth import prune_inactive_invites
+
+                    self._last_prune_at = now_prune
+                    with get_session() as prune_session:
+                        pruned = prune_inactive_invites(
+                            prune_session, older_than_days=self.settings.invite_autoprune_days
+                        )
+                    if pruned:
+                        logger.info("Auto-pruned %d inactive invite link(s).", pruned)
             except Exception as exc:
                 logger.exception("Scheduler tick error: %s", exc)
             try:

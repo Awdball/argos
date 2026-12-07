@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     port: int = 8080
     argos_api_key: str = ""
     enable_telegram: bool = True
+    enable_pushover: bool = True
+    pushover_app_token: str = ""
+    invite_autoprune_days: int = 14
     enable_scheduler: bool = True
     scheduler_tick_seconds: int = 60
     research_poll_seconds: float = 3.0

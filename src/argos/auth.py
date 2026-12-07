@@ -439,30 +439,108 @@ def _cf_policy_endpoints(settings: Settings) -> Optional[Tuple[str, str, str]]:
     return tok, reusable_url, app_url
 
 
+def protected_admin_emails(settings: Settings) -> Set[str]:
+    """Return normalized emails configured as protected Cloudflare admins."""
+    return {
+        e.strip().lower()
+        for e in (settings.cf_access_admin_emails or "").split(",")
+        if e.strip()
+    }
+
+
+def invite_status_label(invite: InviteLink, now=None) -> str:
+    """Return concise invite lifecycle status."""
+    cur = now or utcnow()
+    if invite.revoked_at is not None:
+        return "revoked"
+    if invite.uses_count >= invite.max_uses:
+        return "used"
+    if invite.expires_at is not None and invite.expires_at < cur:
+        return "expired"
+    return "active"
+
+
+def prune_inactive_invites(session: Session, older_than_days: int = 14) -> int:
+    """Delete inactive (revoked/used/expired) invite rows older than the retention window."""
+    now = utcnow()
+    rows = session.scalars(select(InviteLink)).all()
+    removed = 0
+    if older_than_days <= 0:
+        for inv in rows:
+            if invite_status_label(inv, now) != "active":
+                session.delete(inv)
+                removed += 1
+        session.flush()
+        return removed
+
+    cutoff = now - timedelta(days=older_than_days)
+    for inv in rows:
+        st = invite_status_label(inv, now)
+        if st == "revoked" and inv.revoked_at is not None and inv.revoked_at < cutoff:
+            if inv.expires_at is None or inv.expires_at < now:
+                session.delete(inv)
+                removed += 1
+        elif st == "expired" and inv.expires_at is not None and inv.expires_at < cutoff:
+            session.delete(inv)
+            removed += 1
+        elif st == "used" and inv.created_at < cutoff:
+            session.delete(inv)
+            removed += 1
+    session.flush()
+    return removed
+
+
+async def _fetch_cf_policy(client, settings: Settings) -> Optional[Tuple[dict, str, dict]]:
+    cfg_ep = _cf_policy_endpoints(settings)
+    if not cfg_ep:
+        return None
+    tok, reusable_url, app_url = cfg_ep
+    headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+    get_url = app_url
+    resp = await client.get(get_url, headers=headers)
+    if resp.status_code == 404 and app_url != reusable_url:
+        get_url = reusable_url
+        resp = await client.get(get_url, headers=headers)
+    resp.raise_for_status()
+    policy = resp.json().get("result") or {}
+    put_url = reusable_url if policy.get("reusable") else get_url
+    return policy, put_url, headers
+
+
+async def _put_cf_policy(client, policy: dict, include: list, put_url: str, headers: dict) -> None:
+    payload = {
+        "name": policy.get("name") or "Allow Argos Users",
+        "decision": policy.get("decision") or "allow",
+        "include": include,
+        "exclude": policy.get("exclude") or [],
+        "require": policy.get("require") or [],
+    }
+    if policy.get("session_duration"):
+        payload["session_duration"] = policy["session_duration"]
+    if policy.get("precedence") is not None and not policy.get("reusable"):
+        payload["precedence"] = policy["precedence"]
+    put_resp = await client.put(put_url, headers=headers, json=payload)
+    put_resp.raise_for_status()
+
+
 async def list_cf_access_allow_emails(settings: Settings) -> dict:
     """Fetch emails currently listed in the configured Cloudflare Access policy."""
     import httpx
 
-    cfg_ep = _cf_policy_endpoints(settings)
-    if not cfg_ep:
-        return {"configured": False, "emails": []}
-    tok, reusable_url, app_url = cfg_ep
-    headers = {"Authorization": f"Bearer {tok}"}
     async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(app_url, headers=headers)
-        if resp.status_code == 404 and app_url != reusable_url:
-            resp = await client.get(reusable_url, headers=headers)
-        resp.raise_for_status()
-        result = resp.json().get("result") or {}
+        fetched = await _fetch_cf_policy(client, settings)
+    if not fetched:
+        return {"configured": False, "emails": []}
+    policy, _put_url, _headers = fetched
     emails: List[str] = []
-    for rule in result.get("include") or []:
+    for rule in policy.get("include") or []:
         if isinstance(rule, dict) and isinstance(rule.get("email"), dict):
             em = str(rule["email"].get("email") or "").strip()
             if em:
                 emails.append(em)
     return {
         "configured": True,
-        "policy_name": result.get("name", ""),
+        "policy_name": policy.get("name", ""),
         "emails": emails,
     }
 
@@ -474,20 +552,12 @@ async def sync_cf_access_allow_email(email: str, settings: Settings) -> dict:
     clean_email = (email or "").strip().lower()
     if not clean_email or "@" not in clean_email:
         return {"synced": False, "reason": "invalid_email"}
-    cfg_ep = _cf_policy_endpoints(settings)
-    if not cfg_ep:
-        return {"synced": False, "reason": "not_configured"}
-    tok, reusable_url, app_url = cfg_ep
-    headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
 
     async with httpx.AsyncClient(timeout=12.0) as client:
-        get_url = app_url
-        resp = await client.get(get_url, headers=headers)
-        if resp.status_code == 404 and app_url != reusable_url:
-            get_url = reusable_url
-            resp = await client.get(get_url, headers=headers)
-        resp.raise_for_status()
-        policy = resp.json().get("result") or {}
+        fetched = await _fetch_cf_policy(client, settings)
+        if not fetched:
+            return {"synced": False, "reason": "not_configured"}
+        policy, put_url, headers = fetched
 
         include = list(policy.get("include") or [])
         existing = {
@@ -504,27 +574,45 @@ async def sync_cf_access_allow_email(email: str, settings: Settings) -> dict:
             }
 
         include.append({"email": {"email": clean_email}})
-        payload = {
-            "name": policy.get("name") or "Allow Argos Users",
-            "decision": policy.get("decision") or "allow",
-            "include": include,
-            "exclude": policy.get("exclude") or [],
-            "require": policy.get("require") or [],
-        }
-        if policy.get("session_duration"):
-            payload["session_duration"] = policy["session_duration"]
-        if policy.get("precedence") is not None and not policy.get("reusable"):
-            payload["precedence"] = policy["precedence"]
-
-        put_url = reusable_url if policy.get("reusable") else get_url
-        put_resp = await client.put(put_url, headers=headers, json=payload)
-        put_resp.raise_for_status()
+        await _put_cf_policy(client, policy, include, put_url, headers)
         return {
             "synced": True,
             "already_present": False,
             "email": clean_email,
             "total_emails": len(existing) + 1,
         }
+
+
+async def remove_cf_access_allow_email(email: str, settings: Settings) -> dict:
+    """Idempotently remove an email address from the Cloudflare Access Allow policy."""
+    import httpx
+
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return {"removed": False, "reason": "invalid_email"}
+
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        fetched = await _fetch_cf_policy(client, settings)
+        if not fetched:
+            return {"removed": False, "reason": "not_configured"}
+        policy, put_url, headers = fetched
+
+        include = list(policy.get("include") or [])
+        filtered = []
+        matched = False
+        for rule in include:
+            if isinstance(rule, dict) and isinstance(rule.get("email"), dict):
+                em = str(rule["email"].get("email") or "").strip().lower()
+                if em == clean_email:
+                    matched = True
+                    continue
+            filtered.append(rule)
+
+        if not matched:
+            return {"removed": True, "already_absent": True, "email": clean_email}
+
+        await _put_cf_policy(client, policy, filtered, put_url, headers)
+        return {"removed": True, "already_absent": False, "email": clean_email}
 
 
 def sign_worker_invite_token(invite: InviteLink, settings: Settings) -> Optional[str]:

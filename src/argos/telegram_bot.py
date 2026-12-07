@@ -218,6 +218,7 @@ class ArgosTelegramBot:
         )
         self.app.add_handler(CommandHandler("start", self.cmd_start))
         self.app.add_handler(CommandHandler("help", self.cmd_start))
+        self.app.add_handler(CommandHandler("id", self.cmd_id))
         self.app.add_handler(CommandHandler("add", self.cmd_add))
         self.app.add_handler(CommandHandler("stock", self.cmd_stock))
         self.app.add_handler(CommandHandler("list", self.cmd_list))
@@ -344,8 +345,21 @@ class ArgosTelegramBot:
             text = format_deal_alert(item, listing, alert_reason)
         return await self._send_safe(text, reply_markup=deal_quiesce_keyboard(listing_id), chat_id=target_chat)
 
+    async def cmd_id(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.message or not update.effective_chat:
+            return
+        await self._reply_safe(
+            update.message,
+            f"Your Telegram Chat ID is: <code>{update.effective_chat.id}</code>\n\n"
+            "Paste this number into <b>Account → Telegram Chat ID</b> in Argos to receive deal alerts.",
+            parse_mode=ParseMode.HTML,
+        )
+
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self._authorized(update) or not update.message:
+        if not update.message:
+            return
+        if not self._authorized(update):
+            await self.cmd_id(update, context)
             return
         with get_session() as session:
             active_cnt = len(

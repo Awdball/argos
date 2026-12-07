@@ -61,6 +61,9 @@ class User(Base):
     facebook_city_slug: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     locale_configured: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    pushover_user_key: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    pushover_api_token: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    pushover_device: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     default_wishlist_visibility: Mapped[str] = mapped_column(
         String(32), default="private", nullable=False
     )

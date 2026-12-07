@@ -103,6 +103,12 @@ def ensure_schema_migrations(engine: Engine) -> None:
             statements.append(
                 f"ALTER TABLE users ADD COLUMN locale_configured BOOLEAN NOT NULL DEFAULT {bool_true}"
             )
+        if "pushover_user_key" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN pushover_user_key VARCHAR(64) NOT NULL DEFAULT ''")
+        if "pushover_api_token" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN pushover_api_token VARCHAR(64) NOT NULL DEFAULT ''")
+        if "pushover_device" not in ucols:
+            statements.append("ALTER TABLE users ADD COLUMN pushover_device VARCHAR(64) NOT NULL DEFAULT ''")
         if engine.dialect.name == "postgresql":
             statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
 

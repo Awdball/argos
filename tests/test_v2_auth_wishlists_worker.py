@@ -549,3 +549,224 @@ def test_self_serve_worker_invite_mints_hmac_url_and_revokes(tmp_path, monkeypat
         assert del_r.status_code == 200
         assert del_r.json()["worker_revoked"] is True
         assert revoked_jtis == [claims["j"]]
+
+
+def test_admin_cleanup_invites_users_cf_emails_and_autoprune(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from argos.auth import prune_inactive_invites
+    from argos.models import utcnow
+    from argos.models import InviteLink, WatchItem
+
+    removed_cf = []
+
+    async def fake_sync(email: str, settings):
+        return {"synced": True, "already_present": False, "email": email, "total_emails": 2}
+
+    async def fake_remove(email: str, settings):
+        removed_cf.append(email)
+        return {"removed": True, "already_absent": False, "email": email}
+
+    async def fake_list(settings):
+        return {
+            "configured": True,
+            "policy_name": "Allow Argos Users",
+            "emails": ["zero.wrx@gmail.com", "temp@example.com"],
+        }
+
+    monkeypatch.setattr("argos.api.sync_cf_access_allow_email", fake_sync)
+    monkeypatch.setattr("argos.api.remove_cf_access_allow_email", fake_remove)
+    monkeypatch.setattr("argos.api.list_cf_access_allow_emails", fake_list)
+
+    app, cfg = _make_auth_client(tmp_path)
+    cfg.cf_access_admin_emails = "zero.wrx@gmail.com"
+    with TestClient(app) as client:
+        with get_session() as s:
+            reed = s.query(User).filter_by(username="reed").one()
+            reed.email = "zero.wrx@gmail.com"
+            reed_tok = reed.api_token
+            test_u = User(
+                username="testacct",
+                email="temp@example.com",
+                display_name="Test Acct",
+                password_hash="",
+                api_token="argos_testacct_tok",
+                is_admin=False,
+            )
+            s.add(test_u)
+            s.flush()
+            w = WatchItem(
+                user_id=test_u.id,
+                name="Test Watch",
+                raw_request="test watch",
+                category="electronics",
+            )
+            s.add(w)
+            s.flush()
+            test_uid = test_u.id
+            test_wid = w.id
+
+        # 1. Cannot remove protected admin email or delete admin account
+        assert client.delete(
+            "/api/cloudflare/allow-email?email=zero.wrx@gmail.com",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        ).status_code == 400
+        assert client.delete(
+            "/api/users/1",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        ).status_code == 400
+
+        # 2. Removing non-admin email from Cloudflare works
+        assert client.delete(
+            "/api/cloudflare/allow-email?email=temp@example.com",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        ).status_code == 200
+        assert "temp@example.com" in removed_cf
+
+        # 3. Revoking pre-synced unused invite cleans CF email, and cleanup endpoint deletes inactive rows
+        inv = client.post(
+            "/api/invites",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"invited_email": "unused@example.com", "label": "Unused"},
+        ).json()
+        rev = client.delete(
+            f"/api/invites/{inv['id']}",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        )
+        assert rev.status_code == 200
+        assert rev.json()["cf_access_removed"] is True
+        assert "unused@example.com" in removed_cf
+
+        cln = client.delete(
+            "/api/invites/cleanup",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        )
+        assert cln.status_code == 200
+        assert cln.json()["deleted"] == 1
+
+        # 4. Auto-prune deletes old revoked invites while keeping active invites
+        with get_session() as s:
+            old_inv = InviteLink(
+                token_hash="old_hash_12345678",
+                label="Old",
+                revoked_at=utcnow() - timedelta(days=20),
+                expires_at=utcnow() - timedelta(days=13),
+            )
+            fresh_inv = InviteLink(
+                token_hash="fresh_hash_123456",
+                label="Fresh",
+                expires_at=utcnow() + timedelta(days=5),
+            )
+            s.add_all([old_inv, fresh_inv])
+            s.flush()
+            pruned = prune_inactive_invites(s, older_than_days=14)
+            assert pruned == 1
+            remaining_labels = [r.label for r in s.query(InviteLink).all()]
+            assert remaining_labels == ["Fresh"]
+
+        # 5. Deleting test user removes user + owned WatchItem and revokes CF email
+        removed_cf.clear()
+        del_u = client.delete(
+            f"/api/users/{test_uid}",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        )
+        assert del_u.status_code == 200
+        assert del_u.json()["deleted_watches"] == 1
+        assert del_u.json()["cf_access_removed"] is True
+        assert removed_cf == ["temp@example.com"]
+        with get_session() as s:
+            assert s.get(User, test_uid) is None
+            assert s.get(WatchItem, test_wid) is None
+
+
+@pytest.mark.asyncio
+async def test_pushover_dispatch_and_test_notification_endpoint(tmp_path, monkeypatch):
+    from argos.models import Listing, WatchItem
+    from argos.notifier import build_alert_dispatcher
+
+    po_sent = []
+    tg_sent = []
+
+    async def fake_po(**kwargs):
+        po_sent.append(kwargs)
+        return {"status": 1}
+
+    async def fake_tg(bot_token, chat_id, text):
+        tg_sent.append((bot_token, chat_id, text))
+        return {"ok": True}
+
+    monkeypatch.setattr("argos.notifier.send_pushover_message", fake_po)
+    monkeypatch.setattr("argos.api.send_pushover_message", fake_po)
+    monkeypatch.setattr("argos.api.send_telegram_text", fake_tg)
+
+    app, cfg = _make_auth_client(tmp_path)
+    cfg.pushover_app_token = "server_app_tok"
+    cfg.telegram_bot_token = "tg_bot_tok"
+
+    with TestClient(app) as client:
+        with get_session() as s:
+            reed = s.query(User).filter_by(username="reed").one()
+            reed_tok = reed.api_token
+            reed_id = reed.id
+
+        # Configure Pushover & Telegram via PATCH
+        p = client.patch(
+            f"/api/users/{reed_id}",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={
+                "pushover_user_key": "uQiRzpo4DXghDmr9QzzfQu27cmVRsG",
+                "pushover_device": "iphone",
+                "telegram_chat_id": 987654321,
+            },
+        )
+        assert p.status_code == 200
+        assert p.json()["pushover_user_key"] == "uQiRzpo4DXghDmr9QzzfQu27cmVRsG"
+
+        # Test endpoints
+        assert client.post(
+            "/api/notifications/test",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"channel": "pushover"},
+        ).status_code == 200
+        assert client.post(
+            "/api/notifications/test",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"channel": "telegram"},
+        ).status_code == 200
+        assert len(po_sent) == 1 and po_sent[0]["device"] == "iphone"
+        assert len(tg_sent) == 1 and tg_sent[0][1] == 987654321
+
+        # Dispatcher sends Pushover alert on real listing match
+        with get_session() as s:
+            item = WatchItem(
+                user_id=reed_id,
+                name="Mac Mini M4",
+                raw_request="mac mini m4",
+                category="electronics",
+                retail_baseline_usd=599.0,
+            )
+            s.add(item)
+            s.flush()
+            lst = Listing(
+                watch_item_id=item.id,
+                provider="craigslist",
+                external_id="cl-po-1",
+                url="https://example.com/item",
+                title="Apple Mac Mini M4 Mint",
+                price_usd=420.0,
+                shipping_usd=0.0,
+                landed_cost_usd=420.0,
+                condition="used",
+                deal_score=92.0,
+                deal_reason="Below target",
+            )
+            s.add(lst)
+            s.flush()
+            wid, lid = item.id, lst.id
+
+    po_sent.clear()
+    dispatcher = build_alert_dispatcher(cfg, bot=None)
+    await dispatcher(wid, lid, "new_deal")
+    assert len(po_sent) == 1
+    assert po_sent[0]["app_token"] == "server_app_tok"
+    assert "Mac Mini M4" in po_sent[0]["title"]
+    assert "$420.00" in po_sent[0]["message"]

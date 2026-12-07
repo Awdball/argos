@@ -57,6 +57,11 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
   const [clSite, setClSite] = useState("");
   const [fbCity, setFbCity] = useState("");
   const [tgChat, setTgChat] = useState("");
+  const [poUserKey, setPoUserKey] = useState("");
+  const [poDevice, setPoDevice] = useState("");
+  const [poAppToken, setPoAppToken] = useState("");
+  const [poTokenDirty, setPoTokenDirty] = useState(false);
+  const [testingChannel, setTestingChannel] = useState<"pushover" | "telegram" | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [activeTheme, setActiveTheme] = useState<string>("system");
   const [apiToken, setApiToken] = useState("");
@@ -71,6 +76,10 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
     setClSite(user.craigslist_site);
     setFbCity(user.facebook_city_slug);
     setTgChat(user.telegram_chat_id ? String(user.telegram_chat_id) : "");
+    setPoUserKey(user.pushover_user_key || "");
+    setPoDevice(user.pushover_device || "");
+    setPoAppToken("");
+    setPoTokenDirty(false);
     setNewPassword("");
     setFreshCodes(null);
     const stored = localStorage.getItem("argos-theme") || "system";
@@ -103,7 +112,10 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
         craigslist_site: clSite.trim(),
         facebook_city_slug: fbCity.trim(),
         telegram_chat_id: tgChat.trim() ? Number(tgChat.trim()) : null,
+        pushover_user_key: poUserKey.trim(),
+        pushover_device: poDevice.trim(),
       };
+      if (poTokenDirty) payload.pushover_api_token = poAppToken.trim();
       if (newPassword.trim()) payload.password = newPassword;
       await apiJson(`/api/users/${user.id}`, {
         method: "PATCH",
@@ -115,6 +127,37 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
       notify(err instanceof Error ? err.message : "Could not save profile");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveAndTestNotification(channel: "pushover" | "telegram") {
+    if (!user) return;
+    setTestingChannel(channel);
+    try {
+      const notifPatch: Record<string, unknown> =
+        channel === "pushover"
+          ? {
+              pushover_user_key: poUserKey.trim(),
+              pushover_device: poDevice.trim(),
+              ...(poTokenDirty ? { pushover_api_token: poAppToken.trim() } : {}),
+            }
+          : {
+              telegram_chat_id: tgChat.trim() ? Number(tgChat.trim()) : null,
+            };
+      await apiJson(`/api/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(notifPatch),
+      });
+      await apiJson("/api/notifications/test", {
+        method: "POST",
+        body: JSON.stringify({ channel }),
+      });
+      notify(channel === "pushover" ? "Test Pushover notification sent!" : "Test Telegram message sent!");
+      onSaved();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not send ${channel} test notification`);
+    } finally {
+      setTestingChannel(null);
     }
   }
 
@@ -163,10 +206,7 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
                 <label htmlFor="prof-fb">Facebook Marketplace city</label>
                 <input id="prof-fb" type="text" value={fbCity} onChange={(e) => setFbCity(e.target.value)} />
               </div>
-              <div className="field">
-                <label htmlFor="prof-tg">Telegram Chat ID (optional)</label>
-                <input id="prof-tg" type="text" inputMode="numeric" value={tgChat} onChange={(e) => setTgChat(e.target.value)} />
-              </div>
+
               <div className="field">
                 <label htmlFor="prof-pw">Change password (optional)</label>
                 <input
@@ -184,6 +224,152 @@ export function ProfileDialog({ open, auth, onClose, onSaved, notify }: ProfileD
               {saving ? "Saving..." : "Save Profile"}
             </button>
           </form>
+
+          <div className="panel">
+            <h2 style={{ marginTop: 0, marginBottom: "0.35rem", fontSize: "1rem" }}>
+              Deal Notifications (Pushover &amp; Telegram)
+            </h2>
+            <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
+              Configure Pushover, Telegram, or both to get instant alerts when a watch hits your target price.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: "0.85rem" }}>
+              <div style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "0.8rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                  <strong>Pushover</strong>
+                  <a href="https://pushover.net/" target="_blank" rel="noreferrer" style={{ fontSize: "0.82rem" }}>
+                    pushover.net ↗
+                  </a>
+                </div>
+                <div className="field">
+                  <label htmlFor="prof-po-user">Pushover User Key</label>
+                  <input
+                    id="prof-po-user"
+                    type="text"
+                    placeholder="30-char User Key"
+                    value={poUserKey}
+                    onChange={(e) => setPoUserKey(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="prof-po-dev">Device Name (optional)</label>
+                  <input
+                    id="prof-po-dev"
+                    type="text"
+                    placeholder="Blank = all your devices"
+                    value={poDevice}
+                    onChange={(e) => setPoDevice(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="prof-po-tok">
+                    App API Token{" "}
+                    {auth.notifications?.pushover_server_app_configured
+                      ? "(optional override)"
+                      : user.has_pushover_api_token
+                        ? "(saved — leave blank to keep)"
+                        : "(required if no server key)"}
+                  </label>
+                  <input
+                    id="prof-po-tok"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={
+                      user.has_pushover_api_token
+                        ? "Saved (enter to replace)"
+                        : auth.notifications?.pushover_server_app_configured
+                          ? "Server token active"
+                          : "From pushover.net/apps/build"
+                    }
+                    value={poAppToken}
+                    onChange={(e) => {
+                      setPoAppToken(e.target.value);
+                      setPoTokenDirty(true);
+                    }}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={testingChannel === "pushover" || !poUserKey.trim()}
+                    onClick={() => void saveAndTestNotification("pushover")}
+                  >
+                    {testingChannel === "pushover" ? "Sending..." : "Save & Test Pushover"}
+                  </button>
+                  {user.has_pushover_api_token ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setPoAppToken("");
+                        setPoTokenDirty(true);
+                        notify("App token will clear on save.");
+                      }}
+                    >
+                      Clear Token
+                    </button>
+                  ) : null}
+                </div>
+                <details style={{ marginTop: "0.65rem", fontSize: "0.81rem", color: "var(--text-muted)" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>How to configure on your device</summary>
+                  <ol style={{ margin: "0.45rem 0 0", paddingLeft: "1.15rem", lineHeight: 1.45 }}>
+                    <li>
+                      Install the Pushover app (<a href="https://pushover.net/clients" target="_blank" rel="noreferrer">iOS / Android / Desktop</a>) and sign in (30-day free trial).
+                    </li>
+                    <li>
+                      Copy <strong>Your User Key</strong> from your <a href="https://pushover.net/" target="_blank" rel="noreferrer">Pushover dashboard</a> and paste it above.
+                    </li>
+                    <li>
+                      {auth.notifications?.pushover_server_app_configured
+                        ? "Optional: enter a Device Name from Pushover to target one device."
+                        : <>Create an application at <a href="https://pushover.net/apps/build" target="_blank" rel="noreferrer">pushover.net/apps/build</a> and paste its API Token above (unless the admin configures a shared server token).</>}
+                    </li>
+                    <li>Click <strong>Save &amp; Test Pushover</strong> to confirm alerts reach your device.</li>
+                  </ol>
+                </details>
+              </div>
+
+              <div style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "0.8rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                  <strong>Telegram</strong>
+                  <a href="https://t.me/awdargos_bot" target="_blank" rel="noreferrer" style={{ fontSize: "0.82rem" }}>
+                    @awdargos_bot ↗
+                  </a>
+                </div>
+                <div className="field">
+                  <label htmlFor="prof-tg">Telegram Chat ID</label>
+                  <input
+                    id="prof-tg"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="e.g., 123456789"
+                    value={tgChat}
+                    onChange={(e) => setTgChat(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={testingChannel === "telegram" || !tgChat.trim()}
+                  onClick={() => void saveAndTestNotification("telegram")}
+                >
+                  {testingChannel === "telegram" ? "Sending..." : "Save & Test Telegram"}
+                </button>
+                <details style={{ marginTop: "0.65rem", fontSize: "0.81rem", color: "var(--text-muted)" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>How to configure on your device</summary>
+                  <ol style={{ margin: "0.45rem 0 0", paddingLeft: "1.15rem", lineHeight: 1.45 }}>
+                    <li>
+                      Install <a href="https://telegram.org/" target="_blank" rel="noreferrer">Telegram</a> on your phone or desktop.
+                    </li>
+                    <li>
+                      Open <a href="https://t.me/awdargos_bot" target="_blank" rel="noreferrer">@awdargos_bot</a> and tap <strong>Start</strong> (or send <code>/id</code>) — the bot replies with your numeric Chat ID.
+                    </li>
+                    <li>Paste that Chat ID above and click <strong>Save &amp; Test Telegram</strong>.</li>
+                  </ol>
+                </details>
+              </div>
+            </div>
+          </div>
 
           <div className="panel">
             <h2 style={{ marginTop: 0, fontSize: "1rem" }}>Theme &amp; Appearance</h2>
@@ -266,6 +452,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
   const [invMaxUses, setInvMaxUses] = useState("1");
   const [createdInviteUrl, setCreatedInviteUrl] = useState("");
   const [cfAllowEmails, setCfAllowEmails] = useState<string[] | null>(null);
+  const [cfProtectedEmails, setCfProtectedEmails] = useState<string[]>([]);
   const [cfAddEmail, setCfAddEmail] = useState("");
   const [resetUrlResult, setResetUrlResult] = useState("");
 
@@ -273,11 +460,14 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
     try {
       const [rows, cfRes] = await Promise.all([
         apiJson<InviteRecord[]>("/api/invites"),
-        apiJson<{ configured: boolean; emails: string[] }>("/api/cloudflare/allow-emails").catch(() => null),
+        apiJson<{ configured: boolean; emails: string[]; protected_emails?: string[] }>(
+          "/api/cloudflare/allow-emails"
+        ).catch(() => null),
       ]);
       setInvites(rows);
       if (cfRes?.configured) {
         setCfAllowEmails(cfRes.emails);
+        setCfProtectedEmails((cfRes.protected_emails || []).map((e) => e.toLowerCase()));
       }
     } catch {
       // ignore if not admin
@@ -341,9 +531,57 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
   }
 
   async function revokeInvite(id: number) {
-    await apiJson(`/api/invites/${id}`, { method: "DELETE" });
-    notify("Invite revoked.");
+    const res = await apiJson<{ cf_access_removed?: boolean }>(`/api/invites/${id}`, { method: "DELETE" });
+    notify(
+      res.cf_access_removed
+        ? "Invite revoked and unredeemed email removed from Cloudflare Access."
+        : "Invite revoked."
+    );
     await loadInvites();
+  }
+
+  async function clearInactiveInvites() {
+    const res = await apiJson<{ deleted: number }>("/api/invites/cleanup", { method: "DELETE" });
+    notify(`Cleared ${res.deleted} inactive invite(s).`);
+    await loadInvites();
+  }
+
+  async function removeAllowEmail(email: string) {
+    if (!window.confirm(`Remove ${email} from Cloudflare Access?`)) return;
+    try {
+      await apiJson(`/api/cloudflare/allow-email?email=${encodeURIComponent(email)}`, {
+        method: "DELETE",
+      });
+      notify(`Removed ${email} from Cloudflare Access.`);
+      await loadInvites();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not remove email");
+    }
+  }
+
+  async function deleteUserAccount(u: UserProfile) {
+    if (
+      !window.confirm(
+        `Delete @${u.username} (${u.display_name}), their watches, and revoke their Cloudflare Access email?`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await apiJson<{ deleted_watches: number; cf_access_removed: boolean }>(
+        `/api/users/${u.id}?revoke_cf_access=true`,
+        { method: "DELETE" }
+      );
+      notify(
+        `Deleted @${u.username} (${res.deleted_watches} watch${res.deleted_watches === 1 ? "" : "es"} removed${
+          res.cf_access_removed ? ", Cloudflare access revoked" : ""
+        }).`
+      );
+      await loadInvites();
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not delete user");
+    }
   }
 
   async function createResetLink(u: UserProfile) {
@@ -367,10 +605,19 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
     onRefresh();
   }
 
+  const inactiveInviteCount = invites.filter((i) => !i.is_active).length;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
       <div className="panel">
-        <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+          <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>
+          {inactiveInviteCount > 0 ? (
+            <button type="button" className="btn btn-sm" onClick={() => void clearInactiveInvites()}>
+              Clear Inactive ({inactiveInviteCount})
+            </button>
+          ) : null}
+        </div>
         <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
           Leave email blank to generate a self-serve Cloudflare edge invite link (recommended —
           invitees enter their own email securely before hitting your server), or enter their email
@@ -439,7 +686,13 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                     <td data-label="Uses" className="num">
                       {inv.uses_count} / {inv.max_uses}
                     </td>
-                    <td data-label="Status">{inv.is_active ? "Active" : "Expired / Used"}</td>
+                    <td data-label="Status">
+                      {inv.status
+                        ? inv.status.charAt(0).toUpperCase() + inv.status.slice(1)
+                        : inv.is_active
+                          ? "Active"
+                          : "Inactive"}
+                    </td>
                     <td data-label="Action">
                       {inv.is_active ? (
                         <button type="button" className="btn btn-sm" onClick={() => void revokeInvite(inv.id)}>
@@ -464,9 +717,33 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
             Emails authorized to receive One-time PINs at <span className="mono">argos.awdball.com</span>:
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.75rem" }}>
-            {cfAllowEmails.map((em) => (
-              <span key={em} className="badge mono">{em}</span>
-            ))}
+            {cfAllowEmails.map((em) => {
+              const isProtected = cfProtectedEmails.includes(em.toLowerCase());
+              return (
+                <span key={em} className="badge mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                  <span>{em}</span>
+                  {!isProtected ? (
+                    <button
+                      type="button"
+                      aria-label={`Remove ${em} from Cloudflare Access`}
+                      title="Remove from Cloudflare Access"
+                      onClick={() => void removeAllowEmail(em)}
+                      style={{
+                        border: 0,
+                        background: "transparent",
+                        color: "inherit",
+                        cursor: "pointer",
+                        padding: 0,
+                        lineHeight: 1,
+                        fontWeight: 700,
+                      }}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
           </div>
           <form onSubmit={addAllowEmail} style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
             <input
@@ -519,10 +796,15 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                   <td data-label="Display Name">{u.display_name}</td>
                   <td data-label="ZIP / City">{u.home_postal} ({u.craigslist_site})</td>
                   <td data-label="Role">{u.is_admin ? "Admin" : "Member"}</td>
-                  <td data-label="Recovery">
+                  <td data-label="Recovery" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                     <button type="button" className="btn btn-sm" onClick={() => void createResetLink(u)}>
                       15m Reset Link
                     </button>
+                    {!u.is_admin ? (
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => void deleteUserAccount(u)}>
+                        Delete
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               ))}
