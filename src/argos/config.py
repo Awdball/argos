@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     cf_access_aud: str = ""
     cf_access_auto_provision: bool = True
     cf_access_admin_emails: str = ""
+    cf_access_api_token: str = ""
+    cf_access_account_id: str = ""
+    cf_access_app_id: str = ""
+    cf_access_policy_id: str = ""
 
     port: int = 8080
     argos_api_key: str = ""

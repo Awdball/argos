@@ -106,6 +106,10 @@ def ensure_schema_migrations(engine: Engine) -> None:
         if engine.dialect.name == "postgresql":
             statements.append("ALTER TABLE users ALTER COLUMN telegram_chat_id TYPE BIGINT")
 
+    if "invite_links" in tables:
+        icols = {col["name"] for col in inspector.get_columns("invite_links")}
+        if "invited_email" not in icols:
+            statements.append("ALTER TABLE invite_links ADD COLUMN invited_email VARCHAR(255)")
     if statements:
         with engine.begin() as conn:
             for stmt in statements:

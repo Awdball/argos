@@ -140,6 +140,7 @@ def create_invite_link(
     session: Session,
     created_by_user_id: Optional[int],
     label: str = "",
+    invited_email: str = "",
     max_uses: int = 1,
     expires_hours: Optional[int] = 168,
     role_is_admin: bool = False,
@@ -147,9 +148,12 @@ def create_invite_link(
     """Create a new invite link record and return (InviteLink, raw_token)."""
     raw_token = f"argos_inv_{secrets.token_urlsafe(24)}"
     expires_at = utcnow() + timedelta(hours=expires_hours) if expires_hours else None
+    clean_email = invited_email.strip().lower()[:255] or None
+    resolved_label = label.strip()[:120] or (clean_email or "")[:120]
     invite = InviteLink(
         token_hash=hash_token(raw_token),
-        label=label.strip()[:120],
+        label=resolved_label,
+        invited_email=clean_email,
         created_by_user_id=created_by_user_id,
         role_is_admin=role_is_admin,
         max_uses=max(1, max_uses),
@@ -420,3 +424,104 @@ def resolve_or_provision_cf_user(
     session.add(new_user)
     session.flush()
     return new_user
+
+
+def _cf_policy_endpoints(settings: Settings) -> Optional[Tuple[str, str, str]]:
+    tok = (settings.cf_access_api_token or "").strip()
+    acc = (settings.cf_access_account_id or "").strip()
+    pol = (settings.cf_access_policy_id or "").strip()
+    app = (settings.cf_access_app_id or "").strip()
+    if not tok or not acc or not pol:
+        return None
+    base = f"https://api.cloudflare.com/client/v4/accounts/{acc}/access"
+    reusable_url = f"{base}/policies/{pol}"
+    app_url = f"{base}/apps/{app}/policies/{pol}" if app else reusable_url
+    return tok, reusable_url, app_url
+
+
+async def list_cf_access_allow_emails(settings: Settings) -> dict:
+    """Fetch emails currently listed in the configured Cloudflare Access policy."""
+    import httpx
+
+    cfg_ep = _cf_policy_endpoints(settings)
+    if not cfg_ep:
+        return {"configured": False, "emails": []}
+    tok, reusable_url, app_url = cfg_ep
+    headers = {"Authorization": f"Bearer {tok}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(app_url, headers=headers)
+        if resp.status_code == 404 and app_url != reusable_url:
+            resp = await client.get(reusable_url, headers=headers)
+        resp.raise_for_status()
+        result = resp.json().get("result") or {}
+    emails: List[str] = []
+    for rule in result.get("include") or []:
+        if isinstance(rule, dict) and isinstance(rule.get("email"), dict):
+            em = str(rule["email"].get("email") or "").strip()
+            if em:
+                emails.append(em)
+    return {
+        "configured": True,
+        "policy_name": result.get("name", ""),
+        "emails": emails,
+    }
+
+
+async def sync_cf_access_allow_email(email: str, settings: Settings) -> dict:
+    """Idempotently add an email address to the Cloudflare Access Allow policy."""
+    import httpx
+
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return {"synced": False, "reason": "invalid_email"}
+    cfg_ep = _cf_policy_endpoints(settings)
+    if not cfg_ep:
+        return {"synced": False, "reason": "not_configured"}
+    tok, reusable_url, app_url = cfg_ep
+    headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        get_url = app_url
+        resp = await client.get(get_url, headers=headers)
+        if resp.status_code == 404 and app_url != reusable_url:
+            get_url = reusable_url
+            resp = await client.get(get_url, headers=headers)
+        resp.raise_for_status()
+        policy = resp.json().get("result") or {}
+
+        include = list(policy.get("include") or [])
+        existing = {
+            str(r["email"].get("email") or "").strip().lower()
+            for r in include
+            if isinstance(r, dict) and isinstance(r.get("email"), dict)
+        }
+        if clean_email in existing:
+            return {
+                "synced": True,
+                "already_present": True,
+                "email": clean_email,
+                "total_emails": len(existing),
+            }
+
+        include.append({"email": {"email": clean_email}})
+        payload = {
+            "name": policy.get("name") or "Allow Argos Users",
+            "decision": policy.get("decision") or "allow",
+            "include": include,
+            "exclude": policy.get("exclude") or [],
+            "require": policy.get("require") or [],
+        }
+        if policy.get("session_duration"):
+            payload["session_duration"] = policy["session_duration"]
+        if policy.get("precedence") is not None and not policy.get("reusable"):
+            payload["precedence"] = policy["precedence"]
+
+        put_url = reusable_url if policy.get("reusable") else get_url
+        put_resp = await client.put(put_url, headers=headers, json=payload)
+        put_resp.raise_for_status()
+        return {
+            "synced": True,
+            "already_present": False,
+            "email": clean_email,
+            "total_emails": len(existing) + 1,
+        }

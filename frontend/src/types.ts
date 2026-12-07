@@ -181,6 +181,7 @@ export interface WishlistPayload {
 export interface InviteRecord {
   id: number;
   label: string;
+  invited_email?: string | null;
   role_is_admin: boolean;
   max_uses: number;
   uses_count: number;

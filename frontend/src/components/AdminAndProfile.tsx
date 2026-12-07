@@ -261,15 +261,24 @@ interface AdminViewProps {
 
 export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
   const [invites, setInvites] = useState<InviteRecord[]>([]);
+  const [invEmail, setInvEmail] = useState("");
   const [invLabel, setInvLabel] = useState("");
   const [invMaxUses, setInvMaxUses] = useState("1");
   const [createdInviteUrl, setCreatedInviteUrl] = useState("");
+  const [cfAllowEmails, setCfAllowEmails] = useState<string[] | null>(null);
+  const [cfAddEmail, setCfAddEmail] = useState("");
   const [resetUrlResult, setResetUrlResult] = useState("");
 
   async function loadInvites() {
     try {
-      const rows = await apiJson<InviteRecord[]>("/api/invites");
+      const [rows, cfRes] = await Promise.all([
+        apiJson<InviteRecord[]>("/api/invites"),
+        apiJson<{ configured: boolean; emails: string[] }>("/api/cloudflare/allow-emails").catch(() => null),
+      ]);
       setInvites(rows);
+      if (cfRes?.configured) {
+        setCfAllowEmails(cfRes.emails);
+      }
     } catch {
       // ignore if not admin
     }
@@ -282,20 +291,49 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
   async function createInvite(e: FormEvent) {
     e.preventDefault();
     try {
-      const res = await apiJson<{ invite_url: string }>("/api/invites", {
+      const res = await apiJson<{
+        invite_url: string;
+        invited_email?: string | null;
+        cf_access_synced?: boolean;
+        cf_access_error?: string;
+      }>("/api/invites", {
         method: "POST",
         body: JSON.stringify({
+          invited_email: invEmail.trim(),
           label: invLabel.trim(),
           max_uses: Number(invMaxUses) || 1,
           expires_hours: 168,
         }),
       });
       setCreatedInviteUrl(res.invite_url);
+      setInvEmail("");
       setInvLabel("");
-      notify("Invite link created.");
+      if (res.invited_email && res.cf_access_synced) {
+        notify(`Invite created and ${res.invited_email} added to Cloudflare Access!`);
+      } else if (res.invited_email && res.cf_access_error) {
+        notify(`Invite created, but Cloudflare sync failed: ${res.cf_access_error}`);
+      } else {
+        notify("Invite link created.");
+      }
       await loadInvites();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not create invite");
+    }
+  }
+
+  async function addAllowEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!cfAddEmail.trim()) return;
+    try {
+      const res = await apiJson<{ email: string }>("/api/cloudflare/allow-email", {
+        method: "POST",
+        body: JSON.stringify({ email: cfAddEmail.trim() }),
+      });
+      setCfAddEmail("");
+      notify(`Added ${res.email} to Cloudflare Access.`);
+      await loadInvites();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not add email to Cloudflare Access");
     }
   }
 
@@ -331,15 +369,30 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
       <div className="panel">
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>
         <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
-          Add each person&apos;s email to your Cloudflare Access &ldquo;Allow Argos Users&rdquo;
-          policy so they pass the edge gate and sign straight into Argos via SSO.
+          Enter the person&apos;s email below so Argos automatically adds them to your Cloudflare
+          Access &ldquo;Allow Argos Users&rdquo; policy (required for them to receive One-time PIN
+          codes).
         </p>
         <form onSubmit={createInvite} style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
           <div className="field" style={{ marginBottom: 0, flex: "1 1 220px" }}>
-            <label htmlFor="inv-lbl">Note / Recipient (optional)</label>
-            <input id="inv-lbl" type="text" placeholder="e.g., Sarah & Mike" value={invLabel} onChange={(e) => setInvLabel(e.target.value)} />
+            <label htmlFor="inv-email">Invitee Email (for Cloudflare PIN)</label>
+            <input
+              id="inv-email"
+              type="email"
+              required
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="friend@example.com"
+              value={invEmail}
+              onChange={(e) => setInvEmail(e.target.value)}
+            />
           </div>
-          <div className="field" style={{ marginBottom: 0, width: "110px" }}>
+          <div className="field" style={{ marginBottom: 0, flex: "1 1 160px" }}>
+            <label htmlFor="inv-lbl">Name / Note (optional)</label>
+            <input id="inv-lbl" type="text" placeholder="e.g., Sarah" value={invLabel} onChange={(e) => setInvLabel(e.target.value)} />
+          </div>
+          <div className="field" style={{ marginBottom: 0, width: "100px" }}>
             <label htmlFor="inv-uses">Max uses</label>
             <input id="inv-uses" type="number" min={1} max={50} value={invMaxUses} onChange={(e) => setInvMaxUses(e.target.value)} />
           </div>
@@ -370,6 +423,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
               <thead>
                 <tr>
                   <th>Label</th>
+                  <th>Invited Email</th>
                   <th>Uses</th>
                   <th>Status</th>
                   <th>Action</th>
@@ -379,6 +433,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                 {invites.map((inv) => (
                   <tr key={inv.id}>
                     <td data-label="Label">{inv.label || `Invite #${inv.id}`}</td>
+                    <td data-label="Email">{inv.invited_email || "—"}</td>
                     <td data-label="Uses" className="num">
                       {inv.uses_count} / {inv.max_uses}
                     </td>
@@ -399,6 +454,33 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
           </div>
         ) : null}
       </div>
+
+      {cfAllowEmails ? (
+        <div className="panel">
+          <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Cloudflare Access Allowed Emails ({cfAllowEmails.length})</h2>
+          <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
+            Emails authorized to receive One-time PINs at <span className="mono">argos.awdball.com</span>:
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.75rem" }}>
+            {cfAllowEmails.map((em) => (
+              <span key={em} className="badge mono">{em}</span>
+            ))}
+          </div>
+          <form onSubmit={addAllowEmail} style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <input
+              type="email"
+              aria-label="Add email directly to Cloudflare Access"
+              placeholder="Add email to Cloudflare Access..."
+              value={cfAddEmail}
+              onChange={(e) => setCfAddEmail(e.target.value)}
+              style={{ flex: "1 1 220px", minHeight: "38px" }}
+            />
+            <button type="submit" className="btn btn-sm">
+              Authorize Email
+            </button>
+          </form>
+        </div>
+      ) : null}
 
       <div className="panel">
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Users &amp; Password Reset Links</h2>

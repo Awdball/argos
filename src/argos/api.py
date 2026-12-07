@@ -29,11 +29,13 @@ from argos.auth import (
     find_valid_reset_token,
     get_session_secret,
     issue_recovery_codes,
+    list_cf_access_allow_emails,
     resolve_or_provision_cf_user,
     serialize_anonymous_claim_for_viewer,
     set_item_share_viewer_ids,
     set_owner_circle_viewer_ids,
     sign_session_cookie,
+    sync_cf_access_allow_email,
     verify_cf_access_jwt,
     verify_session_cookie,
 )
@@ -112,6 +114,10 @@ class UserPatchRequest(BaseModel):
     locale_configured: Optional[bool] = None
 
 
+class AllowEmailRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+
+
 class LoginRequest(BaseModel):
     username: Optional[str] = None
     password: str = ""
@@ -126,6 +132,7 @@ class RecoverPasswordRequest(BaseModel):
 
 class InviteCreateRequest(BaseModel):
     label: str = Field(default="", max_length=120)
+    invited_email: str = Field(default="", max_length=255)
     max_uses: int = Field(default=1, ge=1, le=50)
     expires_hours: Optional[int] = Field(default=168, ge=1, le=8760)
     role_is_admin: bool = False
@@ -768,6 +775,7 @@ def create_app(
                 {
                     "id": r.id,
                     "label": r.label,
+                    "invited_email": getattr(r, "invited_email", None),
                     "role_is_admin": r.role_is_admin,
                     "max_uses": r.max_uses,
                     "uses_count": r.uses_count,
@@ -784,27 +792,67 @@ def create_app(
             ]
 
     @app.post("/api/invites")
-    def post_create_invite(body: InviteCreateRequest, request: Request) -> dict:
+    async def post_create_invite(body: InviteCreateRequest, request: Request) -> dict:
+        clean_email = (body.invited_email or "").strip().lower()
+        if clean_email and ("@" not in clean_email or "." not in clean_email.split("@", 1)[-1]):
+            raise HTTPException(status_code=400, detail="Enter a valid invitee email address")
+
         with get_session() as session:
             caller = _require_admin(request, session)
             invite, raw_token = create_invite_link(
                 session,
                 created_by_user_id=caller.id,
                 label=body.label,
+                invited_email=clean_email,
                 max_uses=body.max_uses,
                 expires_hours=body.expires_hours,
                 role_is_admin=body.role_is_admin,
             )
             origin = _base_origin(request, cfg)
-            return {
+            out = {
                 "id": invite.id,
                 "label": invite.label,
+                "invited_email": invite.invited_email,
                 "raw_token": raw_token,
                 "invite_url": f"{origin}/invite/{raw_token}",
                 "max_uses": invite.max_uses,
                 "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
                 "role_is_admin": invite.role_is_admin,
+                "cf_access_synced": False,
+                "cf_access_error": "",
             }
+
+        if clean_email:
+            try:
+                sync_res = await sync_cf_access_allow_email(clean_email, cfg)
+                out["cf_access_synced"] = bool(sync_res.get("synced"))
+                if not out["cf_access_synced"]:
+                    out["cf_access_error"] = str(sync_res.get("reason") or "Cloudflare sync skipped")
+            except Exception as exc:
+                logger.warning("Cloudflare Access email sync failed for %s: %s", clean_email, exc)
+                out["cf_access_error"] = str(exc)
+        return out
+
+    @app.get("/api/cloudflare/allow-emails")
+    async def get_cloudflare_allow_emails(request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+        try:
+            return await list_cf_access_allow_emails(cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
+
+    @app.post("/api/cloudflare/allow-email")
+    async def post_cloudflare_allow_email(body: AllowEmailRequest, request: Request) -> dict:
+        clean_email = body.email.strip().lower()
+        if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+            raise HTTPException(status_code=400, detail="Enter a valid email address")
+        with get_session() as session:
+            _require_admin(request, session)
+        try:
+            return await sync_cf_access_allow_email(clean_email, cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
 
     @app.delete("/api/invites/{invite_id}")
     def revoke_invite(invite_id: int, request: Request) -> dict:
@@ -868,9 +916,10 @@ def create_app(
             if session.scalar(select(User).where(User.username == uname)):
                 raise HTTPException(status_code=409, detail="Username already exists")
 
+            candidate_email = sso_email or (invite.invited_email or "").strip().lower() or None
             email_bind = None
-            if sso_email and not session.scalar(select(User).where(func.lower(User.email) == sso_email)):
-                email_bind = sso_email
+            if candidate_email and not session.scalar(select(User).where(func.lower(User.email) == candidate_email)):
+                email_bind = candidate_email
             u = User(
                 username=uname,
                 email=email_bind,

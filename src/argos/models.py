@@ -81,6 +81,7 @@ class InviteLink(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    invited_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

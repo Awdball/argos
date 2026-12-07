@@ -459,3 +459,40 @@ def test_cloudflare_access_jwt_sso_and_header_spoofing_protection(tmp_path, monk
         assert acc.status_code == 200
         assert acc.json()["user"]["email"] == "jordan@example.com"
         assert acc.json()["user"]["locale_configured"] is True
+
+
+def test_invite_syncs_email_to_cloudflare_policy(tmp_path, monkeypatch):
+    synced_calls = []
+
+    async def fake_sync(email: str, settings):
+        synced_calls.append(email)
+        return {"synced": True, "already_present": False, "email": email, "total_emails": 3}
+
+    async def fake_list(settings):
+        return {"configured": True, "policy_name": "Allow Argos Users", "emails": ["Zero.wrx@gmail.com", *synced_calls]}
+
+    monkeypatch.setattr("argos.api.sync_cf_access_allow_email", fake_sync)
+    monkeypatch.setattr("argos.api.list_cf_access_allow_emails", fake_list)
+
+    app, _cfg = _make_auth_client(tmp_path)
+    with TestClient(app) as client:
+        with get_session() as s:
+            reed_tok = s.query(User).filter_by(username="reed").one().api_token
+
+        r = client.post(
+            "/api/invites",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"invited_email": "Friend@Example.com", "label": "Friend"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["invited_email"] == "friend@example.com"
+        assert body["cf_access_synced"] is True
+        assert synced_calls == ["friend@example.com"]
+
+        r_list = client.get(
+            "/api/cloudflare/allow-emails",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        )
+        assert r_list.status_code == 200
+        assert "friend@example.com" in r_list.json()["emails"]
