@@ -333,7 +333,7 @@ def should_notify(
             return False, "snoozed"
         return True, "snooze_expired"
 
-    if existing.state in ("notified", "quiesced_price"):
+    if existing.state in ("notified", "quiesced_price", "great_deal"):
         ref_price = (
             existing.last_notified_price_usd
             if existing.last_notified_price_usd is not None

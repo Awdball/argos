@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiJson, formatMoney, safeHref } from "../lib/api";
 import type { WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
+import { HintButton } from "./HintButton";
 import { TargetPriceReasoning } from "./TargetPriceReasoning";
 
 interface WishlistsViewProps {
@@ -233,33 +234,33 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                         </div>
 
                         <div className="watch-card-actions">
-                          <button
-                            type="button"
+                          <HintButton
                             className="btn btn-sm"
+                            hint="Open retailer prices, deal targets, and active listings in read-only mode."
                             onClick={() => onOpenItem(item)}
                           >
                             Full Market Research
-                          </button>
+                          </HintButton>
                           {claimedByMe ? (
-                            <button
-                              type="button"
+                            <HintButton
                               className="btn btn-sm"
+                              hint="Release your anonymous gift reservation so others can claim it."
                               onClick={() => void toggleClaim(item)}
                             >
                               Unclaim Gift
-                            </button>
+                            </HintButton>
                           ) : isClaimed ? (
                             <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
                               Already claimed anonymously
                             </span>
                           ) : (
-                            <button
-                              type="button"
+                            <HintButton
                               className="btn btn-sm btn-teal"
+                              hint="Anonymously reserve this gift for other shoppers. The owner cannot see claims."
                               onClick={() => void toggleClaim(item)}
                             >
                               Mark Purchased
-                            </button>
+                            </HintButton>
                           )}
                         </div>
                       </article>
@@ -318,15 +319,15 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
             </p>
           )}
 
-          <div style={{ marginTop: "0.75rem" }}>
-            <button
-              type="button"
+          <div className="action-group" style={{ marginTop: "0.75rem" }}>
+            <HintButton
               className="btn btn-primary btn-sm"
               disabled={savingCircle}
+              hint="Save your default wishlist privacy level and trusted Circle viewers."
               onClick={() => void saveCircle()}
             >
               {savingCircle ? "Saving..." : "Save wishlist sharing"}
-            </button>
+            </HintButton>
           </div>
 
           {data?.public_share?.worker_configured ? (
@@ -339,19 +340,19 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                   </p>
                 </div>
                 {data.public_share.enabled ? (
-                  <button
-                    type="button"
+                  <HintButton
                     className="btn btn-sm btn-danger"
                     disabled={savingPublic}
+                    hint="Delete your public snapshot from the edge link so anyone opening the URL sees 404."
                     onClick={() => void updatePublicShare({ enabled: false })}
                   >
                     Disable Link
-                  </button>
+                  </HintButton>
                 ) : (
-                  <button
-                    type="button"
+                  <HintButton
                     className="btn btn-sm btn-teal"
                     disabled={savingPublic}
+                    hint="Publish a sanitized, no-login snapshot of your Everyone-visible wishlist items."
                     onClick={() =>
                       void updatePublicShare({
                         enabled: true,
@@ -360,13 +361,13 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                     }
                   >
                     {savingPublic ? "Enabling..." : "Enable Public Link"}
-                  </button>
+                  </HintButton>
                 )}
               </div>
 
               {data.public_share.enabled && data.public_share.share_url ? (
                 <div style={{ marginTop: "0.65rem", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <div className="action-group" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                     <input
                       type="text"
                       readOnly
@@ -375,20 +376,20 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                       className="mono"
                       style={{ flex: "1 1 260px", fontSize: "0.82rem" }}
                     />
-                    <button
-                      type="button"
+                    <HintButton
                       className="btn btn-sm"
+                      hint="Copy your public wishlist link to the clipboard."
                       onClick={() => {
                         void navigator.clipboard.writeText(data.public_share?.share_url || "");
                         notify("Public wishlist link copied.");
                       }}
                     >
                       Copy
-                    </button>
-                    <button
-                      type="button"
+                    </HintButton>
+                    <HintButton
                       className="btn btn-sm"
                       disabled={savingPublic}
+                      hint="Generate a new public link and immediately revoke the current one."
                       onClick={() =>
                         void updatePublicShare({
                           enabled: true,
@@ -398,7 +399,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                       }
                     >
                       Rotate Link
-                    </button>
+                    </HintButton>
                   </div>
                   <label className="checkbox-row" style={{ fontSize: "0.84rem" }}>
                     <input

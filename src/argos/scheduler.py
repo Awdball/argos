@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from argos.config import Settings, get_settings
@@ -69,20 +69,26 @@ def apply_listing_feedback(
     state_map = {
         "price": "quiesced_price",
         "not_good_enough": "quiesced_price",
+        "too_expensive": "quiesced_price",
         "distance": "quiesced_distance",
         "too_far": "quiesced_distance",
         "timing": "quiesced_timing",
         "bad_timing": "quiesced_timing",
+        "snooze_timing": "quiesced_timing",
         "wrong": "quiesced_wrong_item",
         "wrong_item": "quiesced_wrong_item",
         "expired": "quiesced_expired",
         "oos": "quiesced_expired",
+        "sold": "quiesced_expired",
+        "unavailable": "quiesced_expired",
         "false_positive": "quiesced_false_positive",
         "fp": "quiesced_false_positive",
         "scrape_issue": "quiesced_false_positive",
         "bad_scrape": "quiesced_false_positive",
         "scrape_bug": "quiesced_false_positive",
         "wrong_price": "quiesced_false_positive",
+        "great_deal": "great_deal",
+        "good_deal": "great_deal",
         "bought": "bought",
     }
     new_state = state_map.get(action_clean)
@@ -138,32 +144,41 @@ def apply_listing_feedback(
             item.negative_keywords = updated_negs
             item.updated_at = now
 
-    elif new_state == "quiesced_expired" and listing.provider not in ("craigslist", "facebook_browser", "reddit_classifieds"):
-        gap_dom = domain_of(listing.url) or listing.provider
-        session.flush()
-        oos_count = sum(
-            1
-            for row in session.scalars(
-                select(Listing).where(
-                    Listing.provider == listing.provider,
-                    Listing.state == "quiesced_expired",
+    elif new_state == "quiesced_expired":
+        clean_url = (listing.url or "").strip()
+        if clean_url:
+            session.execute(
+                delete(PriceBenchmark).where(
+                    PriceBenchmark.watch_item_id == listing.watch_item_id,
+                    PriceBenchmark.url == clean_url,
                 )
-            ).all()
-            if (domain_of(row.url) or row.provider) == gap_dom
-        )
-        if oos_count >= 2:
-            gap = upsert_provider_gap(
-                session,
-                domain=gap_dom,
-                retailer_name=listing.location_text or gap_dom,
-                recommended_by=f"user_oos_report:{listing.provider}",
-                reason=f"Scraper repeatedly surfaced out-of-stock/expired listings ({oos_count}x)",
-                sample_item=item.name if item else listing.title,
-                reopen=True,
             )
+        if listing.provider not in ("craigslist", "facebook_browser", "reddit_classifieds"):
+            gap_dom = domain_of(listing.url) or listing.provider
             session.flush()
-            gap_id = gap.id
-            gap_domain = gap.domain
+            oos_count = sum(
+                1
+                for row in session.scalars(
+                    select(Listing).where(
+                        Listing.provider == listing.provider,
+                        Listing.state == "quiesced_expired",
+                    )
+                ).all()
+                if (domain_of(row.url) or row.provider) == gap_dom
+            )
+            if oos_count >= 2:
+                gap = upsert_provider_gap(
+                    session,
+                    domain=gap_dom,
+                    retailer_name=listing.location_text or gap_dom,
+                    recommended_by=f"user_oos_report:{listing.provider}",
+                    reason=f"Scraper repeatedly surfaced out-of-stock/expired listings ({oos_count}x)",
+                    sample_item=item.name if item else listing.title,
+                    reopen=True,
+                )
+                session.flush()
+                gap_id = gap.id
+                gap_domain = gap.domain
 
     elif new_state == "quiesced_distance" and item is not None and listing.distance_miles is not None:
         if listing.distance_miles < item.radius_miles:

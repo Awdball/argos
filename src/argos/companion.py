@@ -29,12 +29,23 @@ from argos.scheduler import effective_interval_minutes
 _SECONDHAND_PROVIDERS = {"craigslist", "ebay", "facebook_browser"}
 _RETAIL_PROVIDERS = {"universal_retail", "woot", "slickdeals", "bestbuy_browser", "costco_browser"}
 _SUPPRESSED_STATES = {
+    "quiesced_price",
     "quiesced_wrong_item",
     "quiesced_distance",
     "quiesced_expired",
     "quiesced_false_positive",
     "bought",
 }
+
+
+def _is_listing_suppressed(lst: Listing, now_dt=None) -> bool:
+    if lst.state in _SUPPRESSED_STATES:
+        return True
+    if lst.state == "quiesced_timing":
+        cur_now = now_dt or utcnow()
+        if lst.snooze_until is None or lst.snooze_until > cur_now:
+            return True
+    return False
 _HARD_REJECT_PREFIXES = (
     "missing_price",
     "placeholder_or_scam_price",
@@ -78,12 +89,14 @@ def build_item_companion_view(
     image_endpoint = f"/api/items/{item.id}/image?v={ts}"
     has_image = bool(item.image_data or item.image_url)
 
+    now_dt = utcnow()
+
     # 1. Retail listings & benchmarks by domain
     retail_by_domain: Dict[str, Dict[str, Any]] = {}
     for lst in item.listings:
         if lst.provider not in _RETAIL_PROVIDERS and lst.condition != "new":
             continue
-        if lst.state in _SUPPRESSED_STATES or lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
+        if _is_listing_suppressed(lst, now_dt) or lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
             continue
         dom = _domain_of(lst.url) or lst.provider
         cur = retail_by_domain.get(dom)
@@ -100,9 +113,17 @@ def build_item_companion_view(
                 "last_seen_at": lst.last_seen_at.isoformat() if lst.last_seen_at else None,
             }
 
+    expired_urls = {
+        (lst.url or "").strip()
+        for lst in item.listings
+        if lst.state == "quiesced_expired" and (lst.url or "").strip()
+    }
+
     bench_by_domain: Dict[str, Dict[str, Any]] = {}
     for b in item.benchmarks:
         if b.market_type != "new" or not _is_valid_benchmark_price(b.price_usd, item.retail_baseline_usd):
+            continue
+        if (b.url or "").strip() in expired_urls:
             continue
         dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
         cur = bench_by_domain.get(dom)
@@ -238,6 +259,8 @@ def build_item_companion_view(
     for b in item.benchmarks:
         if b.market_type != "new" or not _is_valid_benchmark_price(b.price_usd, item.retail_baseline_usd):
             continue
+        if (b.url or "").strip() in expired_urls:
+            continue
         dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
         historical_candidates.append(
             {
@@ -276,7 +299,7 @@ def build_item_companion_view(
         )
         if not is_secondhand:
             continue
-        if lst.state in _SUPPRESSED_STATES:
+        if _is_listing_suppressed(lst, now_dt):
             continue
         if lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
             continue

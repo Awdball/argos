@@ -36,7 +36,11 @@ document.addEventListener(
     const isOpen = target.matches(":popover-open");
     document
       .querySelectorAll(`[interestfor="${CSS.escape(target.id)}"]`)
-      .forEach((trigger) => trigger.setAttribute("aria-expanded", String(isOpen)));
+      .forEach((trigger) => {
+        if (trigger.hasAttribute("popovertarget") || trigger.hasAttribute("commandfor")) {
+          trigger.setAttribute("aria-expanded", String(isOpen));
+        }
+      });
   },
   true
 );

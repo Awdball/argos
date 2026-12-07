@@ -906,7 +906,14 @@ table.data-table td {
   color: var(--text-muted);
 }
 
-.target-tip {
+.feedback-strip:has([interestfor]:is(:interest-source, .interest-source)) [interestfor],
+.watch-card-actions:has([interestfor]:is(:interest-source, .interest-source)) [interestfor],
+.action-group:has([interestfor]:is(:interest-source, .interest-source)) [interestfor] {
+  --interest-delay-start: 0s;
+}
+
+.target-tip,
+.action-tip {
   max-width: min(340px, calc(100vw - 2rem));
   padding: 0.7rem 0.85rem;
   border-radius: 8px;
@@ -918,27 +925,41 @@ table.data-table td {
   line-height: 1.4;
 }
 
+.action-tip {
+  max-width: min(260px, calc(100vw - 2rem));
+  padding: 0.45rem 0.65rem;
+  font-size: 0.78rem;
+  text-align: left;
+  font-weight: 400;
+}
+
 @supports not selector(:popover-open) {
   [popover]:not(.\:popover-open) {
     display: none;
   }
 }
 
-.target-tip[popover]:is(:popover-open, .\:popover-open) {
+.target-tip[popover]:is(:popover-open, .\:popover-open),
+.action-tip[popover]:is(:popover-open, .\:popover-open) {
   display: block;
 }
 
 @supports (position-area: block-start) {
-  .target-tip[popover] {
+  .target-tip[popover],
+  .action-tip[popover] {
     inset: auto;
     margin: 0;
     position-area: block-start span-inline-end;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
+  .action-tip[popover] {
+    position-area: block-start;
+  }
 }
 
 @supports not (position-area: block-start) {
-  .target-tip[popover] {
+  .target-tip[popover],
+  .action-tip[popover] {
     position: fixed;
     inset: auto 1rem 1rem 1rem;
     margin-inline: auto;

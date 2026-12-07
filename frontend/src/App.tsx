@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AdminView, applyArgosTheme, ProfileDialog } from "./components/AdminAndProfile";
 import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
+import { DealFeedbackStrip } from "./components/DealFeedbackStrip";
+import { HintButton } from "./components/HintButton";
 import { TargetPriceReasoning } from "./components/TargetPriceReasoning";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
 import { WishlistsView } from "./components/WishlistsView";
@@ -286,24 +288,32 @@ export function App() {
   }
 
   async function handleListingFeedback(listingId: number, action: string) {
-    // Optimistically remove feedbacked listing from view right away
-    setDashboard((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        items: prev.items.map((it) => ({
-          ...it,
-          viable_secondhand_deals: it.viable_secondhand_deals.filter((d) => d.id !== listingId),
-        })),
-        all_secondhand_deals: prev.all_secondhand_deals.filter((d) => d.id !== listingId),
-      };
-    });
+    // Only optimistically remove pruning/quiescing actions; "great_deal" confirms without hiding
+    if (action !== "great_deal") {
+      setDashboard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((it) => ({
+            ...it,
+            viable_secondhand_deals: it.viable_secondhand_deals.filter((d) => d.id !== listingId),
+          })),
+          all_secondhand_deals: prev.all_secondhand_deals.filter((d) => d.id !== listingId),
+        };
+      });
+    }
     try {
       await apiJson(`/api/listings/${listingId}/feedback`, {
         method: "POST",
         body: JSON.stringify({ action }),
       });
-      notify(`Saved feedback (${action.replace("_", " ")}).`);
+      const label =
+        action === "great_deal"
+          ? "Confirmed as a great deal."
+          : action === "expired"
+          ? "Pruned listing as expired / sold."
+          : `Saved feedback (${action.replace("_", " ")}).`;
+      notify(label);
       void loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Feedback failed");
@@ -747,29 +757,11 @@ export function App() {
                             ) : (
                               <span>{topDeal.title}</span>
                             )}
-                            <div className="feedback-strip">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-teal"
-                                onClick={() => void handleListingFeedback(topDeal.id, "great_deal")}
-                              >
-                                Great deal
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => void handleListingFeedback(topDeal.id, "too_expensive")}
-                              >
-                                Too high
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => void handleListingFeedback(topDeal.id, "wrong_item")}
-                              >
-                                Wrong item
-                              </button>
-                            </div>
+                            <DealFeedbackStrip
+                              listingId={topDeal.id}
+                              compact
+                              onFeedback={handleListingFeedback}
+                            />
                           </div>
                         ) : (
                           <span style={{ color: "var(--text-muted)", fontSize: "0.83rem" }}>
@@ -818,13 +810,13 @@ export function App() {
                             @{item.owner?.username || "member"}
                           </span>
                         )}
-                        <button
-                          type="button"
+                        <HintButton
                           className="btn btn-sm"
+                          hint="Open retailer price table, active deal candidates, scan cadence, and watch settings."
                           onClick={() => setSelectedItem({ item, wishlistReadOnly: false })}
                         >
                           Inspect ({item.viable_secondhand_deals.length})
-                        </button>
+                        </HintButton>
                       </div>
                     </article>
                   );
@@ -867,36 +859,10 @@ export function App() {
                             <strong>{deal.title}</strong>
                           )}
                         </div>
-                        <div className="feedback-strip">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-teal"
-                            onClick={() => void handleListingFeedback(deal.id, "great_deal")}
-                          >
-                            Great deal
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void handleListingFeedback(deal.id, "too_expensive")}
-                          >
-                            Too high
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void handleListingFeedback(deal.id, "wrong_item")}
-                          >
-                            Wrong item
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void handleListingFeedback(deal.id, "bought")}
-                          >
-                            Bought
-                          </button>
-                        </div>
+                        <DealFeedbackStrip
+                          listingId={deal.id}
+                          onFeedback={handleListingFeedback}
+                        />
                       </div>
                     </article>
                   );

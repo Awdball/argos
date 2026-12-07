@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiJson, formatMoney, formatRelativeTime, safeHref } from "../lib/api";
 import type { UserProfile, WatchItemView, WishlistVisibility } from "../types";
+import { DealFeedbackStrip } from "./DealFeedbackStrip";
+import { HintButton } from "./HintButton";
 import { NativeDialog } from "./NativeDialog";
 
 interface WatchDetailDialogProps {
@@ -159,22 +161,42 @@ export function WatchDetailDialog({
             </p>
           ) : null}
           {isOwnerView ? (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.6rem" }}>
-              <button type="button" className="btn btn-sm" onClick={() => void runAction("hot")}>
+            <div className="action-group" style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.6rem" }}>
+              <HintButton
+                className="btn btn-sm"
+                hint="Prioritize this watch to scan more frequently."
+                onClick={() => void runAction("hot")}
+              >
                 {item.is_hot ? "Unmark Hot" : "Mark Hot"}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void runAction("status")}>
+              </HintButton>
+              <HintButton
+                className="btn btn-sm"
+                hint="Pause stops scheduled scans while keeping history; Activate resumes scanning."
+                onClick={() => void runAction("status")}
+              >
                 {item.status === "active" ? "Pause" : "Activate"}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void runAction("check")}>
+              </HintButton>
+              <HintButton
+                className="btn btn-sm"
+                hint="Run all active marketplaces and retailers for this watch right now."
+                onClick={() => void runAction("check")}
+              >
                 Scan Now
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void runAction("reinduct")}>
+              </HintButton>
+              <HintButton
+                className="btn btn-sm"
+                hint="Re-run AI market research to refresh baseline prices, targets, and retailers."
+                onClick={() => void runAction("reinduct")}
+              >
                 Re-research
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void runAction("refresh_img")}>
+              </HintButton>
+              <HintButton
+                className="btn btn-sm"
+                hint="Cycle to another product image if the current thumbnail looks wrong."
+                onClick={() => void runAction("refresh_img")}
+              >
                 Next Image
-              </button>
+              </HintButton>
             </div>
           ) : null}
         </div>
@@ -231,21 +253,30 @@ export function WatchDetailDialog({
                     </td>
                     {isOwnerView ? (
                       <td data-label="Action">
-                        <div style={{ display: "flex", gap: "0.3rem" }}>
-                          <button
-                            type="button"
+                        <div className="action-group" style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
+                          {row.listing_id ? (
+                            <HintButton
+                              className="btn btn-sm"
+                              hint="Remove this live listing because it is out of stock or a dead 404 link."
+                              onClick={() => void onListingFeedback(row.listing_id!, "expired")}
+                            >
+                              Expired / 404
+                            </HintButton>
+                          ) : null}
+                          <HintButton
                             className="btn btn-sm"
+                            hint="Report a scraper issue or bad price on this retailer so it can be repaired."
                             onClick={() => void reportRetailer(row.domain, "scrape_issue")}
                           >
                             Gap
-                          </button>
-                          <button
-                            type="button"
+                          </HintButton>
+                          <HintButton
                             className="btn btn-sm"
+                            hint="Stop tracking this retailer for this watch."
                             onClick={() => void reportRetailer(row.domain, "remove")}
                           >
                             Remove
-                          </button>
+                          </HintButton>
                         </div>
                       </td>
                     ) : null}
@@ -290,43 +321,7 @@ export function WatchDetailDialog({
                   Score {Math.round(lst.deal_score)} &middot; {lst.deal_reason}
                 </div>
                 {isOwnerView ? (
-                  <div className="feedback-strip">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-teal"
-                      onClick={() => void onListingFeedback(lst.id, "great_deal")}
-                    >
-                      Great deal
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void onListingFeedback(lst.id, "too_expensive")}
-                    >
-                      Too high
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void onListingFeedback(lst.id, "wrong_item")}
-                    >
-                      Wrong item
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void onListingFeedback(lst.id, "snooze_timing")}
-                    >
-                      Snooze 14d
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void onListingFeedback(lst.id, "bought")}
-                    >
-                      Bought
-                    </button>
-                  </div>
+                  <DealFeedbackStrip listingId={lst.id} onFeedback={onListingFeedback} />
                 ) : null}
               </div>
             );
@@ -419,10 +414,14 @@ export function WatchDetailDialog({
             </div>
           ) : null}
 
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
-            <button type="button" className="btn btn-danger btn-sm" onClick={() => void runAction("delete")}>
+          <div className="action-group" style={{ display: "flex", justifyContent: "space-between", marginTop: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
+            <HintButton
+              className="btn btn-danger btn-sm"
+              hint="Permanently delete this watch and all collected listings."
+              onClick={() => void runAction("delete")}
+            >
               Delete Watch
-            </button>
+            </HintButton>
             <button type="submit" className="btn btn-primary" disabled={saving}>
               {saving ? "Saving..." : "Save Changes"}
             </button>
