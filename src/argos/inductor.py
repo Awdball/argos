@@ -348,12 +348,33 @@ async def _stage2_classify_sector(
     return _fallback_sector(canonical_name)
 
 
+def _looks_like_dead_page(status: int, html_body: str = "") -> bool:
+    """Return True if an HTTP response clearly indicates a 404/410 dead product page."""
+    if status in (404, 410):
+        return True
+    if status == 200 and html_body:
+        head = html_body[:4000].lower()
+        if any(
+            marker in head
+            for marker in (
+                "<title>404",
+                "404 not found",
+                "page not found",
+                "we're sorry, we couldn't find",
+                "item is no longer available",
+            )
+        ):
+            return True
+    return False
+
+
 async def _probe_retail_urls_for_prices(
-    hits: List[dict], part_number: str = "", limit: int = 3
-) -> tuple[List[float], str, List[str]]:
-    """Fetch top non-intermediary retail pages for live prices and product image URLs."""
+    hits: List[dict], part_number: str = "", limit: int = 5
+) -> tuple[List[float], str, List[str], set[str]]:
+    """Fetch top non-intermediary retail pages for live prices, images, and dead 404 URLs."""
     prices: List[float] = []
     img_urls: List[str] = []
+    dead_urls: set[str] = set()
     src_url = ""
     part_low = part_number.lower().strip()
     probed = 0
@@ -369,12 +390,19 @@ async def _probe_retail_urls_for_prices(
             break
         try:
             html_body = ""
-            cffi = await fetch_html_curl_cffi(url, timeout=8.0)
-            if cffi and cffi[0] == 200:
-                html_body = cffi[1]
+            cffi = await fetch_html_curl_cffi(url, timeout=6.0)
+            if cffi:
+                if _looks_like_dead_page(cffi[0], cffi[1]):
+                    dead_urls.add(url)
+                    continue
+                if cffi[0] == 200:
+                    html_body = cffi[1]
             else:
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
                     resp = await client.get(url)
+                    if _looks_like_dead_page(resp.status_code, resp.text):
+                        dead_urls.add(url)
+                        continue
                     if resp.status_code == 200:
                         html_body = resp.text
             if html_body:
@@ -394,7 +422,7 @@ async def _probe_retail_urls_for_prices(
                             img_urls.append(img)
         except Exception:
             continue
-    return prices, src_url, img_urls
+    return prices, src_url, img_urls, dead_urls
 
 
 def _enforce_request_variant_guards(
@@ -456,10 +484,17 @@ async def _stage3_research_msrp_and_targets(
 
     filtered_prices, msrp_source_url = _filter_msrp_outliers(retail_hits, canonical_name, part_number)
     retail_img_urls: List[str] = []
+    dead_urls: set[str] = set()
+    live_url = ""
     if retail_hits:
-        live_page_prices, live_url, retail_img_urls = await _probe_retail_urls_for_prices(
+        live_page_prices, live_url, retail_img_urls, dead_urls = await _probe_retail_urls_for_prices(
             retail_hits, part_number=part_number
         )
+        if dead_urls:
+            retail_hits = [h for h in retail_hits if (h.get("url") or "") not in dead_urls]
+            filtered_prices, msrp_source_url = _filter_msrp_outliers(
+                retail_hits, canonical_name, part_number
+            )
         if len(filtered_prices) < 2 and live_page_prices:
             filtered_prices.extend(live_page_prices)
             if not msrp_source_url:
@@ -508,6 +543,8 @@ async def _stage3_research_msrp_and_targets(
     plan["_filtered_prices"] = filtered_prices
     plan["_retail_image_urls"] = retail_img_urls
     resolved_msrp_url = str(plan.get("msrp_source_url") or msrp_source_url or "").strip()
+    if resolved_msrp_url in dead_urls:
+        resolved_msrp_url = live_url or ""
     return plan, retail_hits, used_hits, cl_samples, resolved_msrp_url
 
 

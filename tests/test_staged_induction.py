@@ -77,8 +77,12 @@ async def test_staged_induction_validates_sector_msrp_and_probes_retailers(tmp_p
             }
         return None
 
+    async def fake_cffi(url, timeout=6.0):
+        return (200, "<html><title>Aeromotive 13304</title></html>")
+
     monkeypatch.setattr("argos.inductor.search_web", fake_search_web)
     monkeypatch.setattr("argos.inductor._probe_craigslist_sample", fake_cl_probe)
+    monkeypatch.setattr("argos.inductor.fetch_html_curl_cffi", fake_cffi)
     monkeypatch.setattr("argos.inductor.chat_json", fake_chat_json)
 
     item_id = await induct_item("Aeromotve 13304 regulater", settings, fetch_image=False)
@@ -123,3 +127,53 @@ async def test_vet_deal_blocks_unverified_steep_discount_on_timeout(monkeypatch)
     norm_eval = EvaluationResult(True, 160.0, 65.0, "$160")
     res_norm = await vet_deal_with_ai(norm_raw, item, norm_eval, settings)
     assert res_norm.passed is True
+
+
+@pytest.mark.asyncio
+async def test_stage3_drops_404_benchmark_urls(monkeypatch):
+    from argos.inductor import _stage3_research_msrp_and_targets
+
+    async def fake_search(q, settings, max_results=6):
+        return [
+            {
+                "url": "https://www.microcenter.com/product/618859/dead-kit",
+                "title": "Dead 64GB DDR4 Kit - $344.99",
+                "snippet": "64GB DDR4 kit $344.99",
+            },
+            {
+                "url": "https://www.newegg.com/p/live-kit",
+                "title": "Live 64GB DDR4 Kit - $438.99",
+                "snippet": "64GB DDR4 kit $438.99",
+            },
+        ]
+
+    async def fake_cl(*args, **kwargs):
+        return []
+
+    async def fake_cffi(url, timeout=6.0):
+        if "618859" in url:
+            return (404, "<html><title>404 Not Found</title></html>")
+        return (403, "")
+
+    async def fake_chat(*args, **kwargs):
+        return {
+            "search_queries": ["64GB DDR4"],
+            "required_tokens": ["ddr4", "64gb"],
+            "negative_keywords": ["ddr5"],
+            "retail_baseline_usd": 438.99,
+            "msrp_source_url": "https://www.microcenter.com/product/618859/dead-kit",
+            "new_deal_target_usd": 380.0,
+            "used_deal_target_usd": 300.0,
+        }
+
+    monkeypatch.setattr("argos.inductor.search_web", fake_search)
+    monkeypatch.setattr("argos.inductor._probe_craigslist_sample", fake_cl)
+    monkeypatch.setattr("argos.inductor.fetch_html_curl_cffi", fake_cffi)
+    monkeypatch.setattr("argos.inductor.chat_json", fake_chat)
+
+    settings = Settings(database_url="sqlite:///:memory:", enable_telegram=False)
+    _plan, retail_hits, _used, _cl, resolved_url = await _stage3_research_msrp_and_targets(
+        "64GB DDR4 Kit", "", "computer hardware", "64GB DDR4 Kit", settings
+    )
+    assert [h["url"] for h in retail_hits] == ["https://www.newegg.com/p/live-kit"]
+    assert "618859" not in resolved_url

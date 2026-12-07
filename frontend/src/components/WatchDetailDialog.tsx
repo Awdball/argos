@@ -128,14 +128,20 @@ export function WatchDetailDialog({
     }
   }
 
-  async function reportRetailer(domain: string, act: "remove" | "scrape_issue") {
+  async function reportRetailer(domain: string, act: "remove" | "scrape_issue" | "expired") {
     if (!item) return;
     try {
       await apiJson(`/api/items/${item.id}/retailer-feedback`, {
         method: "POST",
         body: JSON.stringify({ domain, action: act }),
       });
-      notify(act === "remove" ? `Removed ${domain}.` : `Logged scraper gap for ${domain}.`);
+      const msg =
+        act === "remove"
+          ? `Removed ${domain}.`
+          : act === "expired"
+          ? `Cleared expired / 404 price for ${domain}.`
+          : `Logged scraper gap for ${domain}.`;
+      notify(msg);
       onUpdated();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to submit retailer feedback");
@@ -254,11 +260,15 @@ export function WatchDetailDialog({
                     {isOwnerView ? (
                       <td data-label="Action">
                         <div className="action-group" style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
-                          {row.listing_id ? (
+                          {row.listing_id || (row.price_usd !== null && row.price_usd !== undefined) ? (
                             <HintButton
                               className="btn btn-sm"
-                              hint="Remove this live listing because it is out of stock or a dead 404 link."
-                              onClick={() => void onListingFeedback(row.listing_id!, "expired")}
+                              hint="Remove this price because the listing is out of stock or a dead 404 link."
+                              onClick={() =>
+                                void (row.listing_id
+                                  ? onListingFeedback(row.listing_id, "expired")
+                                  : reportRetailer(row.domain, "expired"))
+                              }
                             >
                               Expired / 404
                             </HintButton>

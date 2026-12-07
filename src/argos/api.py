@@ -7,6 +7,7 @@ import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -76,6 +77,7 @@ from argos.models import (
     utcnow,
 )
 from argos.providers.base import RawListing
+from argos.providers.link_resolver import domain_of
 from argos.providers.registry import list_providers, load_all_providers
 from argos.scheduler import (
     SchedulerService,
@@ -1666,8 +1668,10 @@ def create_app(
     def post_retailer_feedback(item_id: int, body: RetailerFeedbackRequest) -> dict:
         clean_dom = body.domain.strip().lower().removeprefix("www.")
         act = body.action.strip().lower()
-        if act not in ("remove", "scrape_issue"):
-            raise HTTPException(status_code=400, detail="action must be 'remove' or 'scrape_issue'")
+        if act not in ("remove", "scrape_issue", "expired"):
+            raise HTTPException(
+                status_code=400, detail="action must be 'remove', 'scrape_issue', or 'expired'"
+            )
         with get_session() as session:
             item = session.get(WatchItem, item_id)
             if not item:
@@ -1689,6 +1693,44 @@ def create_app(
                     "status": "removed",
                     "domain": clean_dom,
                     "trusted_retailers_count": len(kept),
+                }
+            if act == "expired":
+                expired_listings = 0
+                listings = session.scalars(
+                    select(Listing).where(Listing.watch_item_id == item.id)
+                ).all()
+                for lst in listings:
+                    if lst.state in ("quiesced_expired", "quiesced_wrong_item", "bought"):
+                        continue
+                    lst_dom = domain_of(lst.url) or lst.provider.lower().lstrip("www.")
+                    if lst_dom == clean_dom:
+                        apply_listing_feedback(
+                            session,
+                            lst.id,
+                            "expired",
+                            cfg,
+                            notes=body.notes.strip() or "retailer_feedback",
+                        )
+                        expired_listings += 1
+                deleted_benchmarks = 0
+                benchmarks = session.scalars(
+                    select(PriceBenchmark).where(PriceBenchmark.watch_item_id == item.id)
+                ).all()
+                for bm in benchmarks:
+                    bm_dom = (
+                        (urlparse(bm.url or "").netloc or "").lower().removeprefix("www.")
+                        or (bm.source or "").strip().lower().removeprefix("www.")
+                    )
+                    if bm_dom == clean_dom:
+                        session.delete(bm)
+                        deleted_benchmarks += 1
+                item.updated_at = utcnow()
+                session.flush()
+                return {
+                    "status": "expired",
+                    "domain": clean_dom,
+                    "deleted_benchmarks": deleted_benchmarks,
+                    "expired_listings": expired_listings,
                 }
             reason = body.notes.strip() or f"User reported retailer/scrape issue on {clean_dom}"
             gap = upsert_provider_gap(
