@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     cf_access_account_id: str = ""
     cf_access_app_id: str = ""
     cf_access_policy_id: str = ""
+    cf_invite_worker_url: str = ""
+    cf_invite_hmac_secret: str = ""
 
     port: int = 8080
     argos_api_key: str = ""

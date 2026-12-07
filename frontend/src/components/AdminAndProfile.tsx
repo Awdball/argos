@@ -293,6 +293,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
     try {
       const res = await apiJson<{
         invite_url: string;
+        invite_mode?: string;
         invited_email?: string | null;
         cf_access_synced?: boolean;
         cf_access_error?: string;
@@ -312,6 +313,8 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
         notify(`Invite created and ${res.invited_email} added to Cloudflare Access!`);
       } else if (res.invited_email && res.cf_access_error) {
         notify(`Invite created, but Cloudflare sync failed: ${res.cf_access_error}`);
+      } else if (res.invite_mode === "worker_edge") {
+        notify("Self-serve invite link created — your friend can enter their own email on arrival.");
       } else {
         notify("Invite link created.");
       }
@@ -369,21 +372,20 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
       <div className="panel">
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>
         <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
-          Enter the person&apos;s email below so Argos automatically adds them to your Cloudflare
-          Access &ldquo;Allow Argos Users&rdquo; policy (required for them to receive One-time PIN
-          codes).
+          Leave email blank to generate a self-serve Cloudflare edge invite link (recommended —
+          invitees enter their own email securely before hitting your server), or enter their email
+          to pre-authorize them immediately.
         </p>
         <form onSubmit={createInvite} style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "end" }}>
           <div className="field" style={{ marginBottom: 0, flex: "1 1 220px" }}>
-            <label htmlFor="inv-email">Invitee Email (for Cloudflare PIN)</label>
+            <label htmlFor="inv-email">Invitee Email (optional)</label>
             <input
               id="inv-email"
               type="email"
-              required
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="friend@example.com"
+              placeholder="Optional — leave blank for self-serve"
               value={invEmail}
               onChange={(e) => setInvEmail(e.target.value)}
             />

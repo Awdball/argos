@@ -1,7 +1,7 @@
 """Session cookies, invite links, email-free password recovery, and wishlist access helpers."""
 
 import base64
-from datetime import timedelta
+from datetime import timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -525,3 +525,46 @@ async def sync_cf_access_allow_email(email: str, settings: Settings) -> dict:
             "email": clean_email,
             "total_emails": len(existing) + 1,
         }
+
+
+def sign_worker_invite_token(invite: InviteLink, settings: Settings) -> Optional[str]:
+    """Mint an HMAC-SHA256 signed URL for the Cloudflare Worker edge invite gate."""
+    worker_url = (settings.cf_invite_worker_url or "").strip().rstrip("/")
+    secret = (settings.cf_invite_hmac_secret or "").strip()
+    if not worker_url or not secret:
+        return None
+    exp_ts = 0
+    if invite.expires_at is not None:
+        dt = invite.expires_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        exp_ts = int(dt.timestamp())
+    claims = {
+        "j": invite.token_hash[:16],
+        "m": max(1, int(invite.max_uses or 1)),
+        "e": exp_ts,
+        "l": (invite.label or "")[:60],
+    }
+    payload_bytes = json.dumps(claims, separators=(",", ":")).encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return f"{worker_url}/?t={payload_b64}.{sig_b64}"
+
+
+async def revoke_worker_invite(jti: str, settings: Settings) -> bool:
+    """Propagate an invite revocation to the Cloudflare Worker KV store."""
+    import httpx
+
+    worker_url = (settings.cf_invite_worker_url or "").strip().rstrip("/")
+    secret = (settings.cf_invite_hmac_secret or "").strip()
+    if not worker_url or not secret or not jti:
+        return False
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.post(
+            f"{worker_url}/api/revoke",
+            headers={"Authorization": f"Bearer {secret}"},
+            json={"jti": jti},
+        )
+        resp.raise_for_status()
+        return True

@@ -34,7 +34,9 @@ from argos.auth import (
     serialize_anonymous_claim_for_viewer,
     set_item_share_viewer_ids,
     set_owner_circle_viewer_ids,
+    revoke_worker_invite,
     sign_session_cookie,
+    sign_worker_invite_token,
     sync_cf_access_allow_email,
     verify_cf_access_jwt,
     verify_session_cookie,
@@ -809,12 +811,15 @@ def create_app(
                 role_is_admin=body.role_is_admin,
             )
             origin = _base_origin(request, cfg)
+            worker_url = sign_worker_invite_token(invite, cfg) if not clean_email else None
+            invite_mode = "email_presync" if clean_email else ("worker_edge" if worker_url else "local")
             out = {
                 "id": invite.id,
                 "label": invite.label,
                 "invited_email": invite.invited_email,
                 "raw_token": raw_token,
-                "invite_url": f"{origin}/invite/{raw_token}",
+                "invite_url": worker_url or f"{origin}/invite/{raw_token}",
+                "invite_mode": invite_mode,
                 "max_uses": invite.max_uses,
                 "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
                 "role_is_admin": invite.role_is_admin,
@@ -855,15 +860,21 @@ def create_app(
             raise HTTPException(status_code=502, detail=f"Cloudflare API error: {exc}") from exc
 
     @app.delete("/api/invites/{invite_id}")
-    def revoke_invite(invite_id: int, request: Request) -> dict:
+    async def revoke_invite(invite_id: int, request: Request) -> dict:
         with get_session() as session:
             _require_admin(request, session)
             invite = session.get(InviteLink, invite_id)
             if not invite:
                 raise HTTPException(status_code=404, detail="Invite not found")
             invite.revoked_at = utcnow()
+            jti = invite.token_hash[:16]
             session.flush()
-            return {"revoked": invite_id}
+        worker_revoked = False
+        try:
+            worker_revoked = await revoke_worker_invite(jti, cfg)
+        except Exception as exc:
+            logger.warning("Failed to propagate invite revoke (%s) to Worker: %s", jti, exc)
+        return {"revoked": invite_id, "worker_revoked": worker_revoked}
 
     @app.get("/api/invites/{raw_token}")
     def preview_invite(raw_token: str, request: Request) -> dict:

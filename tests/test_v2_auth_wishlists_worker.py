@@ -496,3 +496,56 @@ def test_invite_syncs_email_to_cloudflare_policy(tmp_path, monkeypatch):
         )
         assert r_list.status_code == 200
         assert "friend@example.com" in r_list.json()["emails"]
+
+
+def test_self_serve_worker_invite_mints_hmac_url_and_revokes(tmp_path, monkeypatch):
+    revoked_jtis = []
+
+    async def fake_revoke(jti: str, settings):
+        revoked_jtis.append(jti)
+        return True
+
+    monkeypatch.setattr("argos.api.revoke_worker_invite", fake_revoke)
+
+    app, cfg = _make_auth_client(tmp_path)
+    cfg.cf_invite_worker_url = "https://invite.awdball.com"
+    cfg.cf_invite_hmac_secret = "super-secret-hmac-key"
+
+    with TestClient(app) as client:
+        with get_session() as s:
+            reed_tok = s.query(User).filter_by(username="reed").one().api_token
+
+        r = client.post(
+            "/api/invites",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+            json={"label": "Matt"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["invited_email"] is None
+        assert body["invite_mode"] == "worker_edge"
+        assert body["invite_url"].startswith("https://invite.awdball.com/?t=")
+
+        token = body["invite_url"].split("?t=", 1)[1]
+        payload_b64, sig_b64 = token.split(".", 1)
+        import base64, hashlib, hmac, json
+
+        expected_sig = hmac.new(
+            cfg.cf_invite_hmac_secret.encode("utf-8"),
+            payload_b64.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        assert base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=") == sig_b64
+        padded = payload_b64 + "==="[: (4 - len(payload_b64) % 4) % 4]
+        claims = json.loads(base64.urlsafe_b64decode(padded))
+        assert claims["l"] == "Matt"
+        assert claims["m"] == 1
+        assert len(claims["j"]) == 16
+
+        del_r = client.delete(
+            f"/api/invites/{body['id']}",
+            headers={"Authorization": f"Bearer {reed_tok}"},
+        )
+        assert del_r.status_code == 200
+        assert del_r.json()["worker_revoked"] is True
+        assert revoked_jtis == [claims["j"]]

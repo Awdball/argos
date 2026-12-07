@@ -1,0 +1,26 @@
+{
+  "name": "argos-invite-gate",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "55ad8c765f2bc63cebb0469c08f31915",
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "invite.awdball.com",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "ARGOS_APP_URL": "https://argos.awdball.com/",
+    "CF_ACCESS_ACCOUNT_ID": "55ad8c765f2bc63cebb0469c08f31915",
+    "CF_ACCESS_APP_ID": "eda303e3-3d9d-4f96-ae6e-1e271429a433",
+    "CF_ACCESS_POLICY_ID": "06528baf-9da0-4f2e-a7ee-6c5c837d5713"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "INVITES_KV",
+      "id": "4a7b8cdc303c4b14ab9fcf4774ca3fbe"
+    }
+  ]
+}
