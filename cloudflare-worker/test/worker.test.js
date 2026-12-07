@@ -107,8 +107,15 @@ test("POST /claim authorizes email in Cloudflare Access policy and consumes sing
   );
   assert.equal(res.status, 200);
   const html = await res.text();
+  assert.match(html, /Thanks for accepting the invite to Argos, Tommy!/);
   assert.match(html, /tommy@example\.com/);
   assert.match(html, /https:\/\/argos\.awdball\.com\//);
+  assert.match(html, /short edge propagation delay/);
+  assert.match(html, /id="joke-pause"/);
+  const csp = res.headers.get("content-security-policy") || "";
+  const nonceMatch = csp.match(/script-src 'nonce-([^']+)'/);
+  assert.ok(nonceMatch, "expected script-src nonce in CSP header");
+  assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`), "expected matching inline script nonce");
   assert.equal(putCalls.length, 1);
   assert.deepEqual(putCalls[0].body.include, [
     { email: { email: "reed.fiegener@gmail.com" } },

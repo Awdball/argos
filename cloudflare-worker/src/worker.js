@@ -8,6 +8,18 @@
  */
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const DEFAULT_PROPAGATION_WAIT_SECONDS = 45;
+
+const PROPAGATION_JOKES = [
+  "Negotiating peace terms with 300 Cloudflare edge servers...",
+  "Why did the GPU go to therapy? Too many unresolved frames.",
+  "Double-checking that you're not three raccoons in a trench coat hunting Harbor Freight coupons...",
+  "Teaching Argos the difference between an RTX laptop and a waffle maker...",
+  "Convincing Facebook Marketplace sellers that \"firm\" is just a mood...",
+  "Scanning Craigslist for someone selling a mint condition toolbox for \"$1234\"...",
+  "Polishing your VIP badge for the Cloudflare Access bouncer...",
+  "Almost there — making sure your inbox and Google login won't get cold feet...",
+];
 
 const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
@@ -17,6 +29,14 @@ const SECURITY_HEADERS = {
   "Content-Security-Policy":
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
+
+function generateNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
 
 function b64UrlToBytes(b64url) {
   const padded = b64url.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64url.length + 3) % 4);
@@ -168,7 +188,12 @@ export async function syncCfAccessAllowEmail(email, env, fetchFn = fetch) {
   return { synced: true, alreadyPresent: false, email: cleanEmail };
 }
 
-function renderPage(title, bodyHtml, status = 200) {
+function renderPage(title, bodyHtml, status = 200, scriptNonce = "") {
+  const headers = { "Content-Type": "text/html; charset=utf-8", ...SECURITY_HEADERS };
+  if (scriptNonce) {
+    headers["Content-Security-Policy"] =
+      `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${scriptNonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+  }
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -184,7 +209,7 @@ function renderPage(title, bodyHtml, status = 200) {
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
     .card {
-      width: 100%; max-width: 440px; padding: 1.75rem; border-radius: 12px;
+      width: 100%; max-width: 470px; padding: 1.75rem; border-radius: 12px;
       background: #161b22; border: 1px solid #30363d; box-shadow: 0 12px 32px rgba(0,0,0,.45);
     }
     .brand { font-weight: 700; font-size: .85rem; letter-spacing: .08em; text-transform: uppercase; color: #58a6ff; margin-bottom: .5rem; }
@@ -198,11 +223,19 @@ function renderPage(title, bodyHtml, status = 200) {
     input[type="email"]:focus { outline: 2px solid #58a6ff; border-color: #58a6ff; }
     .btn {
       display: inline-block; width: 100%; text-align: center; text-decoration: none; cursor: pointer;
-      padding: .7rem 1rem; border-radius: 8px; border: 0; font-size: .95rem; font-weight: 600;
-      background: #238636; color: #fff;
+      padding: .72rem 1rem; border-radius: 8px; border: 0; font-size: .95rem; font-weight: 600;
+      background: #238636; color: #fff; transition: background-color .15s ease, opacity .15s ease;
     }
-    .btn:hover { background: #2ea043; }
+    .btn:hover:not([aria-disabled="true"]) { background: #2ea043; }
+    .btn[aria-disabled="true"] {
+      background: #21262d; color: #8b949e; border: 1px solid #30363d; cursor: not-allowed; pointer-events: none;
+    }
     .btn-secondary { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; margin-top: .6rem; }
+    .btn-mini {
+      background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+      padding: .3rem .65rem; border-radius: 6px; font-size: .78rem; font-weight: 600; cursor: pointer;
+    }
+    .btn-mini:hover { background: #30363d; }
     .err {
       padding: .75rem .9rem; border-radius: 8px; margin-bottom: 1rem; font-size: .88rem;
       background: rgba(248,81,73,.12); border: 1px solid rgba(248,81,73,.4); color: #ffa198;
@@ -211,7 +244,74 @@ function renderPage(title, bodyHtml, status = 200) {
       padding: .75rem .9rem; border-radius: 8px; margin-bottom: 1rem; font-size: .9rem;
       background: rgba(46,160,67,.14); border: 1px solid rgba(46,160,67,.4); color: #7ee787;
     }
+    .gate-status {
+      display: flex; align-items: center; gap: .85rem; padding: .85rem .95rem;
+      border-radius: 10px; background: #0d1117; border: 1px solid #30363d; margin-bottom: .9rem;
+    }
+    .gate-status-text { flex: 1; font-size: .88rem; color: #c9d1d9; line-height: 1.4; }
+    .gate-countdown { font-variant-numeric: tabular-nums; font-weight: 700; color: #58a6ff; }
+    .bar-wrap { margin-bottom: 1rem; }
+    progress.prop-bar {
+      width: 100%; height: 8px; border-radius: 999px; border: 0; overflow: hidden;
+      background: #21262d; accent-color: #2ea043; appearance: none;
+    }
+    progress.prop-bar::-webkit-progress-bar { background: #21262d; border-radius: 999px; }
+    progress.prop-bar::-webkit-progress-value { background: linear-gradient(90deg, #58a6ff, #2ea043); border-radius: 999px; transition: width .35s ease; }
+    progress.prop-bar::-moz-progress-bar { background: linear-gradient(90deg, #58a6ff, #2ea043); border-radius: 999px; }
+    .joke-box {
+      padding: .85rem .95rem; border-radius: 10px; background: rgba(88,166,255,.08);
+      border: 1px solid rgba(88,166,255,.28); margin-bottom: 1rem;
+    }
+    .joke-text {
+      margin: 0 0 .65rem; font-size: .88rem; color: #e6edf3; line-height: 1.45; min-height: 2.6em;
+    }
+    .joke-controls { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .86rem; color: #f0f6fc; }
+    @property --arc-start { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+    @property --arc-end { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+    @property --progress-dash-animation { syntax: "*"; inherits: false; initial-value: , progress-dash 3s ease-in-out infinite; }
+    progress.loading-spinner:indeterminate::-webkit-progress-bar,
+    progress.loading-spinner:indeterminate::-webkit-progress-value,
+    progress.loading-spinner:indeterminate::-moz-progress-bar,
+    progress.loading-spinner:indeterminate::slider-fill { display: none; background: none; }
+    progress.loading-spinner:indeterminate {
+      --_from: calc(90deg + var(--arc-start, 0deg));
+      --_to: calc(90deg + var(--arc-end, 158deg));
+      --size: 32px; --thickness: 3px; --spinner-color: #58a6ff; --track-color: #30363d;
+      --spinner-duration: 1.3s; --_used-spinner-duration: var(--spinner-duration);
+      flex: none; width: var(--size); height: var(--size); border-radius: 50%; appearance: none;
+      background: conic-gradient(from var(--_from), var(--spinner-color) calc(var(--_to) - var(--_from)), transparent 0) var(--track-color);
+      animation: progress-spin var(--_used-spinner-duration) linear infinite var(--progress-dash-animation, );
+    }
+    @supports (background-clip: border-area) {
+      progress.loading-spinner:indeterminate {
+        background-clip: border-area; border: var(--thickness) solid transparent; background-origin: border-box;
+      }
+    }
+    @supports not (background-clip: border-area) {
+      progress.loading-spinner:indeterminate {
+        --clip-boundary: calc(100% - var(--thickness));
+        mask-image: radial-gradient(farthest-side, transparent var(--clip-boundary), black var(--clip-boundary));
+        border: 0;
+      }
+    }
+    @media (forced-colors: active) {
+      progress.loading-spinner:indeterminate {
+        forced-color-adjust: none; --spinner-color: CanvasText; --track-color: Canvas;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      progress.loading-spinner:indeterminate {
+        --_used-spinner-duration: 6s; --progress-dash-animation: ; --arc-end: 158deg;
+      }
+      progress.prop-bar::-webkit-progress-value { transition: none; }
+    }
+    @keyframes progress-spin { to { rotate: 1turn; } }
+    @keyframes progress-dash {
+      from { --arc-start: 0deg; --arc-end: 3deg; }
+      50% { --arc-start: 100deg; --arc-end: 358deg; }
+      to { --arc-start: 360deg; --arc-end: 363deg; }
+    }
   </style>
 </head>
 <body>
@@ -221,10 +321,7 @@ function renderPage(title, bodyHtml, status = 200) {
   </main>
 </body>
 </html>`;
-  return new Response(html, {
-    status,
-    headers: { "Content-Type": "text/html; charset=utf-8", ...SECURITY_HEADERS },
-  });
+  return new Response(html, { status, headers });
 }
 
 function kvTtl(exp, nowSec) {
@@ -394,13 +491,100 @@ export async function handleRequest(request, env, fetchFn = fetch) {
       );
     }
 
+    const waitSec = Math.max(
+      15,
+      Math.min(120, Number.parseInt(String(env.PROPAGATION_WAIT_SECONDS || DEFAULT_PROPAGATION_WAIT_SECONDS), 10) || DEFAULT_PROPAGATION_WAIT_SECONDS)
+    );
+    const nonce = generateNonce();
+    const heading = verified.claims.label
+      ? `Thanks for accepting the invite to Argos, ${escapeHtml(verified.claims.label)}!`
+      : "Thanks for accepting the invite to Argos!";
+    const jokesJson = JSON.stringify(PROPAGATION_JOKES).replace(/</g, "\\u003c");
+
     return renderPage(
-      "You're Authorized",
-      `<h1>You're in!</h1>
-       <div class="ok">Authorized <code>${escapeHtml(cleanEmail)}</code></div>
-       <p>Continue to Argos below, enter <code>${escapeHtml(cleanEmail)}</code> on the Cloudflare screen, and check your inbox for the 6-digit login code.</p>
-       <a class="btn" href="${escapeHtml(argosUrl)}">Continue to Argos &rarr;</a>`,
-      200
+      "Authorizing Access",
+      `<h1>${heading}</h1>
+       <div class="ok">Added <code>${escapeHtml(cleanEmail)}</code> to the authorization gate</div>
+       <p>We&apos;re adding your address to the Cloudflare Access gate. Please wait for a short edge propagation delay so Google login or your one-time PIN recognizes you right away.</p>
+       <div class="gate-status" id="gate-status">
+         <progress aria-label="Propagating access policy to edge servers" class="loading-spinner" id="gate-spinner"></progress>
+         <div class="gate-status-text" aria-live="polite" id="gate-msg">
+           Syncing access edge nodes&hellip; <span class="gate-countdown" id="gate-timer">${waitSec}s</span>
+         </div>
+       </div>
+       <div class="bar-wrap">
+         <progress class="prop-bar" id="prop-bar" max="${waitSec}" value="0"></progress>
+       </div>
+       <div class="joke-box">
+         <p class="joke-text" id="joke-text">${escapeHtml(PROPAGATION_JOKES[0])}</p>
+         <div class="joke-controls">
+           <button type="button" class="btn-mini" id="joke-pause">Pause jokes</button>
+           <button type="button" class="btn-mini" id="joke-next">Next joke</button>
+         </div>
+       </div>
+       <a class="btn" id="continue-btn" href="${escapeHtml(argosUrl)}" aria-disabled="true" tabindex="-1">Authorizing edge access (${waitSec}s)&hellip;</a>
+       <p style="margin-top:.75rem;margin-bottom:0;font-size:.82rem;">Once ready, sign in using <strong>Google</strong> or <strong>One-time PIN</strong> with <code>${escapeHtml(cleanEmail)}</code>.</p>
+       <noscript>
+         <p style="margin-top:.75rem;margin-bottom:0;">JavaScript is turned off — please wait ~${waitSec} seconds before clicking: <a href="${escapeHtml(argosUrl)}">Continue to Argos &rarr;</a></p>
+       </noscript>
+       <script nonce="${nonce}">
+         (() => {
+           const total = ${waitSec};
+           let left = total;
+           let jokeIdx = 0;
+           let paused = false;
+           const jokes = ${jokesJson};
+           const timerEl = document.getElementById("gate-timer");
+           const msgEl = document.getElementById("gate-msg");
+           const spinnerEl = document.getElementById("gate-spinner");
+           const barEl = document.getElementById("prop-bar");
+           const btnEl = document.getElementById("continue-btn");
+           const jokeEl = document.getElementById("joke-text");
+           const pauseBtn = document.getElementById("joke-pause");
+           const nextBtn = document.getElementById("joke-next");
+
+           function showNextJoke() {
+             jokeIdx = (jokeIdx + 1) % jokes.length;
+             if (jokeEl) jokeEl.textContent = jokes[jokeIdx];
+           }
+           if (nextBtn) nextBtn.addEventListener("click", showNextJoke);
+           if (pauseBtn) {
+             pauseBtn.addEventListener("click", () => {
+               paused = !paused;
+               pauseBtn.textContent = paused ? "Resume jokes" : "Pause jokes";
+             });
+           }
+
+           const jokeInterval = setInterval(() => {
+             if (!paused && left > 0) showNextJoke();
+           }, 6500);
+
+           const tick = setInterval(() => {
+             left = Math.max(0, left - 1);
+             if (barEl) barEl.value = total - left;
+             if (left > 0) {
+               if (timerEl) timerEl.textContent = left + "s";
+               if (btnEl) btnEl.textContent = "Authorizing edge access (" + left + "s)\u2026";
+               return;
+             }
+             clearInterval(tick);
+             clearInterval(jokeInterval);
+             if (spinnerEl) spinnerEl.remove();
+             if (msgEl) {
+               msgEl.textContent = "\u2713 Edge authorization propagated — ready to sign in!";
+               msgEl.style.color = "#7ee787";
+               msgEl.style.fontWeight = "600";
+             }
+             if (btnEl) {
+               btnEl.removeAttribute("aria-disabled");
+               btnEl.removeAttribute("tabindex");
+               btnEl.textContent = "Continue to Argos \u2192";
+             }
+           }, 1000);
+         })();
+       </script>`,
+      200,
+      nonce
     );
   }
 
