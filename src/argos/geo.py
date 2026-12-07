@@ -193,8 +193,29 @@ async def lookup_postal_place(postal: str) -> Optional[dict]:
         return None
 
 
+_US_STATE_CENTROIDS: Dict[str, Tuple[float, float]] = {
+    "al": (32.78, -86.83), "ak": (64.20, -149.49), "az": (34.27, -111.66),
+    "ar": (34.97, -92.37), "ca": (36.78, -119.42), "co": (39.06, -105.31),
+    "ct": (41.60, -72.70), "de": (38.91, -75.53), "fl": (28.63, -82.45),
+    "ga": (32.64, -83.43), "hi": (19.90, -155.58), "id": (44.07, -114.74),
+    "il": (40.00, -89.20), "in": (39.85, -86.26), "ia": (42.01, -93.21),
+    "ks": (38.53, -96.73), "ky": (37.67, -84.67), "la": (31.17, -91.87),
+    "me": (45.25, -69.45), "md": (39.05, -76.64), "ma": (42.41, -71.38),
+    "mi": (44.31, -85.60), "mn": (46.73, -94.69), "ms": (32.74, -89.68),
+    "mo": (38.46, -92.29), "mt": (46.88, -110.36), "ne": (41.49, -99.90),
+    "nv": (38.80, -116.42), "nh": (43.19, -71.57), "nj": (40.06, -74.41),
+    "nm": (34.52, -105.87), "ny": (42.95, -75.53), "nc": (35.76, -79.02),
+    "nd": (47.55, -101.00), "oh": (40.42, -82.91), "ok": (35.47, -97.52),
+    "or": (43.80, -120.55), "pa": (41.20, -77.19), "ri": (41.58, -71.48),
+    "sc": (33.84, -81.16), "sd": (43.97, -99.90), "tn": (35.52, -86.58),
+    "tx": (31.47, -99.33), "ut": (39.32, -111.09), "vt": (44.56, -72.58),
+    "va": (37.43, -78.66), "wa": (47.75, -120.74), "wv": (38.60, -80.45),
+    "wi": (43.78, -88.79), "wy": (43.08, -107.29), "dc": (38.91, -77.04),
+}
+
+
 async def resolve_city_state_coords(location_text: str) -> Optional[Tuple[float, float]]:
-    """Resolve a 'City, ST' string to (lat, lon) with bounded in-memory caching."""
+    """Resolve a 'City, ST' string to (lat, lon) via Zippopotam -> Nominatim -> state center."""
     import httpx
     from urllib.parse import quote
 
@@ -209,7 +230,10 @@ async def resolve_city_state_coords(location_text: str) -> Optional[Tuple[float,
 
     coords: Optional[Tuple[float, float]] = None
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0,
+            headers={"User-Agent": "ArgosDealWatch/2.0"},
+        ) as client:
             resp = await client.get(
                 f"https://api.zippopotam.us/us/{state}/{quote(city.lower())}"
             )
@@ -217,8 +241,20 @@ async def resolve_city_state_coords(location_text: str) -> Optional[Tuple[float,
                 places = resp.json().get("places") or []
                 if places:
                     coords = (float(places[0]["latitude"]), float(places[0]["longitude"]))
+            if coords is None:
+                nom = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={"q": f"{city}, {state.upper()}, USA", "format": "json", "limit": 1},
+                )
+                if nom.status_code == 200:
+                    hits = nom.json() or []
+                    if hits and hits[0].get("lat") and hits[0].get("lon"):
+                        coords = (float(hits[0]["lat"]), float(hits[0]["lon"]))
     except Exception:
         coords = None
+
+    if coords is None and state in _US_STATE_CENTROIDS:
+        coords = _US_STATE_CENTROIDS[state]
 
     if len(_LOCATION_COORD_CACHE) >= 512:
         _LOCATION_COORD_CACHE.clear()
