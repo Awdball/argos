@@ -1,9 +1,81 @@
-"""Geographic distance and dynamic value-based radius helpers."""
+"""Geographic distance, US marketplace metro resolution, and dynamic radius helpers."""
 
 import math
-from typing import Optional
+import re
+from typing import Dict, Optional, Tuple
 
 from argos.config import Settings
+
+# Major US Craigslist / Facebook Marketplace metro hubs (slug, lat, lon)
+_US_MARKET_METROS: Tuple[Tuple[str, float, float], ...] = (
+    ("atlanta", 33.7490, -84.3880),
+    ("austin", 30.2672, -97.7431),
+    ("baltimore", 39.2904, -76.6122),
+    ("birmingham", 33.5186, -86.8104),
+    ("boise", 43.6150, -116.2023),
+    ("boston", 42.3601, -71.0589),
+    ("buffalo", 42.8864, -78.8784),
+    ("charlotte", 35.2271, -80.8431),
+    ("chicago", 41.8781, -87.6298),
+    ("cincinnati", 39.1031, -84.5120),
+    ("cleveland", 41.4993, -81.6944),
+    ("columbus", 39.9612, -82.9988),
+    ("dallas", 32.7767, -96.7970),
+    ("denver", 39.7392, -104.9903),
+    ("detroit", 42.3314, -83.0458),
+    ("elpaso", 31.7619, -106.4850),
+    ("fortmyers", 26.6406, -81.8723),
+    ("fresno", 36.7378, -119.7871),
+    ("gainesville", 29.6516, -82.3248),
+    ("grandrapids", 42.9634, -85.6681),
+    ("hartford", 41.7658, -72.6734),
+    ("honolulu", 21.3069, -157.8583),
+    ("houston", 29.7604, -95.3698),
+    ("indianapolis", 39.7684, -86.1581),
+    ("jacksonville", 30.3322, -81.6557),
+    ("kansascity", 39.0997, -94.5786),
+    ("knoxville", 35.9606, -83.9207),
+    ("lasvegas", 36.1699, -115.1398),
+    ("losangeles", 34.0522, -118.2437),
+    ("louisville", 38.2527, -85.7585),
+    ("madison", 43.0731, -89.4012),
+    ("memphis", 35.1495, -90.0490),
+    ("miami", 25.7617, -80.1918),
+    ("milwaukee", 43.0389, -87.9065),
+    ("minneapolis", 44.9778, -93.2650),
+    ("nashville", 36.1627, -86.7816),
+    ("neworleans", 29.9511, -90.0715),
+    ("newyork", 40.7128, -74.0060),
+    ("norfolk", 36.8508, -76.2859),
+    ("oklahomacity", 35.4676, -97.5164),
+    ("omaha", 41.2565, -95.9345),
+    ("orlando", 28.5383, -81.3792),
+    ("philadelphia", 39.9526, -75.1652),
+    ("phoenix", 33.4484, -112.0740),
+    ("pittsburgh", 40.4406, -79.9959),
+    ("portland", 45.5152, -122.6784),
+    ("providence", 41.8240, -71.4128),
+    ("raleigh", 35.7796, -78.6382),
+    ("richmond", 37.5407, -77.4360),
+    ("sacramento", 38.5816, -121.4944),
+    ("saltlakecity", 40.7608, -111.8910),
+    ("sanantonio", 29.4241, -98.4936),
+    ("sandiego", 32.7157, -117.1611),
+    ("sfbay", 37.7749, -122.4194),
+    ("seattle", 47.6062, -122.3321),
+    ("spacecoast", 28.3922, -80.6077),
+    ("spokane", 47.6588, -117.4260),
+    ("stlouis", 38.6270, -90.1994),
+    ("syracuse", 43.0481, -76.1474),
+    ("tampa", 27.9506, -82.4572),
+    ("tucson", 32.2226, -110.9747),
+    ("tulsa", 36.1540, -95.9928),
+    ("washingtondc", 38.9072, -77.0369),
+    ("wichita", 37.6872, -97.3301),
+)
+
+_CITY_STATE_RE = re.compile(r"^([A-Za-z .'-]{2,48}),\s*([A-Za-z]{2})")
+_LOCATION_COORD_CACHE: Dict[str, Optional[Tuple[float, float]]] = {}
 
 
 def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -29,6 +101,7 @@ def recommended_radius_miles(estimated_value_usd: Optional[float], settings: Set
         return settings.radius_mid_miles
     return settings.radius_high_miles
 
+
 def settings_for_user(base: Settings, user: Optional[object]) -> Settings:
     """Return a Settings copy overridden with a User's locale and Telegram target."""
     if user is None:
@@ -46,6 +119,25 @@ def settings_for_user(base: Settings, user: Optional[object]) -> Settings:
     if getattr(user, "telegram_chat_id", None):
         updates["telegram_chat_id"] = int(user.telegram_chat_id)
     return base.model_copy(update=updates) if updates else base
+
+
+def suggest_market_slug(
+    city: str,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+) -> str:
+    """Resolve the nearest US Craigslist / Facebook Marketplace metro slug for a location."""
+    if lat is not None and lon is not None:
+        best_slug = ""
+        best_dist = 999999.0
+        for slug, m_lat, m_lon in _US_MARKET_METROS:
+            d = haversine_miles(lat, lon, m_lat, m_lon)
+            if d < best_dist:
+                best_dist = d
+                best_slug = slug
+        if best_slug and best_dist <= 200.0:
+            return best_slug
+    return "".join(ch.lower() for ch in (city or "") if ch.isalpha())
 
 
 async def geocode_postal(postal: str) -> Optional[tuple[float, float]]:
@@ -68,14 +160,8 @@ async def geocode_postal(postal: str) -> Optional[tuple[float, float]]:
         return None
 
 
-def suggest_market_slug(city: str) -> str:
-    """Convert a town/city name into a lowercase marketplace city slug fallback."""
-    cleaned = "".join(ch.lower() for ch in (city or "") if ch.isalpha())
-    return cleaned
-
-
 async def lookup_postal_place(postal: str) -> Optional[dict]:
-    """Resolve US ZIP code city, state, coordinates, and suggested market slug."""
+    """Resolve US ZIP code city, state, coordinates, and suggested metro market slug."""
     import httpx
 
     clean = (postal or "").strip().split("-")[0]
@@ -92,14 +178,49 @@ async def lookup_postal_place(postal: str) -> Optional[dict]:
             p = places[0]
             city = str(p.get("place name") or "").strip()
             state_abbr = str(p.get("state abbreviation") or "").strip()
+            lat = float(p["latitude"])
+            lon = float(p["longitude"])
             return {
                 "postal": clean,
                 "city": city,
                 "state_abbr": state_abbr,
                 "label": f"{city}, {state_abbr}".strip(", "),
-                "lat": float(p["latitude"]),
-                "lon": float(p["longitude"]),
-                "suggested_slug": suggest_market_slug(city),
+                "lat": lat,
+                "lon": lon,
+                "suggested_slug": suggest_market_slug(city, lat=lat, lon=lon),
             }
     except Exception:
         return None
+
+
+async def resolve_city_state_coords(location_text: str) -> Optional[Tuple[float, float]]:
+    """Resolve a 'City, ST' string to (lat, lon) with bounded in-memory caching."""
+    import httpx
+    from urllib.parse import quote
+
+    m = _CITY_STATE_RE.match((location_text or "").strip())
+    if not m:
+        return None
+    city = " ".join(m.group(1).strip().split())
+    state = m.group(2).strip().lower()
+    cache_key = f"{city.lower()},{state}"
+    if cache_key in _LOCATION_COORD_CACHE:
+        return _LOCATION_COORD_CACHE[cache_key]
+
+    coords: Optional[Tuple[float, float]] = None
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"https://api.zippopotam.us/us/{state}/{quote(city.lower())}"
+            )
+            if resp.status_code == 200:
+                places = resp.json().get("places") or []
+                if places:
+                    coords = (float(places[0]["latitude"]), float(places[0]["longitude"]))
+    except Exception:
+        coords = None
+
+    if len(_LOCATION_COORD_CACHE) >= 512:
+        _LOCATION_COORD_CACHE.clear()
+    _LOCATION_COORD_CACHE[cache_key] = coords
+    return coords

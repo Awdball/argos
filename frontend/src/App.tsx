@@ -455,15 +455,15 @@ export function App() {
         {auth.user && !auth.user.locale_configured ? (
           <section
             className="panel"
-            aria-label="Set your local secondhand search area"
-            style={{ marginBottom: "1rem", borderColor: "var(--accent)" }}
+            aria-label="Required: Set your local secondhand search area"
+            style={{ maxWidth: "560px", margin: "2rem auto", borderColor: "var(--accent)", padding: "1.35rem" }}
           >
-            <h2 style={{ margin: "0 0 0.25rem", fontSize: "1.02rem" }}>
-              Set your ZIP code &amp; town for secondhand radius searches
-            </h2>
-            <p style={{ margin: "0 0 0.75rem", fontSize: "0.88rem", color: "var(--text-muted)" }}>
-              Your account doesn&apos;t have a location yet. Argos needs your ZIP code and town/city
-              to filter local Craigslist and Facebook Marketplace listings within your driving radius.
+            <h1 style={{ margin: "0 0 0.35rem", fontSize: "1.2rem" }}>
+              Welcome! Set your search location first
+            </h1>
+            <p style={{ margin: "0 0 1rem", fontSize: "0.9rem", color: "var(--text-muted)" }}>
+              Before adding watches, Argos needs your ZIP code and town/city so Craigslist and
+              Facebook Marketplace search your local area instead of another region.
             </p>
             <form onSubmit={saveInlineLocale} className="quick-add-options" style={{ marginTop: 0 }}>
               <div className="inline-field">
@@ -472,10 +472,11 @@ export function App() {
                   id="banner-postal"
                   type="text"
                   required
+                  autoFocus
                   inputMode="numeric"
                   autoComplete="postal-code"
-                  placeholder="e.g., 78701"
-                  style={{ width: "110px" }}
+                  placeholder="e.g., 32766"
+                  style={{ width: "120px" }}
                   value={locPostal}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -483,32 +484,32 @@ export function App() {
                     if (/^\d{5}$/.test(v.trim())) {
                       apiJson<{ label: string }>(`/api/geo/lookup?postal=${v.trim()}`)
                         .then((info) => {
-                          if (info.label) setLocCity((prev) => prev || info.label);
+                          if (info.label) setLocCity(info.label);
                         })
                         .catch(() => {});
                     }
                   }}
                 />
               </div>
-              <div className="inline-field">
+              <div className="inline-field" style={{ flex: "1 1 200px" }}>
                 <label htmlFor="banner-city">Town / City</label>
                 <input
                   id="banner-city"
                   type="text"
                   required
-                  placeholder="e.g., Austin, TX"
+                  placeholder="e.g., Oviedo, FL"
                   value={locCity}
                   onChange={(e) => setLocCity(e.target.value)}
                 />
               </div>
-              <button type="submit" className="btn btn-primary btn-sm" disabled={savingLocale}>
-                {savingLocale ? "Saving..." : "Save Location"}
+              <button type="submit" className="btn btn-primary" disabled={savingLocale}>
+                {savingLocale ? "Saving..." : "Save Location & Continue"}
               </button>
             </form>
           </section>
         ) : null}
 
-        {page === "watches" ? (
+        {(!auth.user || auth.user.locale_configured) && page === "watches" ? (
           <>
             <section className="panel quick-add-bar" aria-label="Add item to watch">
               <form onSubmit={handleQuickAdd}>
@@ -833,14 +834,19 @@ export function App() {
           </>
         ) : null}
 
-        {page === "deals" && dashboard ? (
+        {(!auth.user || auth.user.locale_configured) && page === "deals" && dashboard ? (() => {
+          const myWatchIds = new Set(
+            dashboard.items.filter((it) => !auth.user || it.user_id === auth.user.id).map((it) => it.id)
+          );
+          const myDeals = dashboard.all_secondhand_deals.filter((d) => myWatchIds.has(d.watch_item_id));
+          return (
           <section>
             <h1 style={{ fontSize: "1.25rem", marginTop: 0 }}>Best Active Deals Across Watches</h1>
-            {dashboard.all_secondhand_deals.length === 0 ? (
+            {myDeals.length === 0 ? (
               <div className="panel">No active deals right now.</div>
             ) : (
               <div className="watch-grid">
-                {dashboard.all_secondhand_deals.map((deal) => {
+                {myDeals.map((deal) => {
                   const href = safeHref(deal.url);
                   return (
                     <article key={deal.id} className="watch-card">
@@ -898,9 +904,10 @@ export function App() {
               </div>
             )}
           </section>
-        ) : null}
+          );
+        })() : null}
 
-        {page === "wishlists" ? (
+        {(!auth.user || auth.user.locale_configured) && page === "wishlists" ? (
           <WishlistsView
             refreshSignal={refreshTick}
             notify={notify}
@@ -913,7 +920,7 @@ export function App() {
           />
         ) : null}
 
-        {page === "admin" && auth.user?.is_admin && dashboard ? (
+        {(!auth.user || auth.user.locale_configured) && page === "admin" && auth.user?.is_admin && dashboard ? (
           <AdminView dashboard={dashboard} onRefresh={() => void loadAll()} notify={notify} />
         ) : null}
       </main>

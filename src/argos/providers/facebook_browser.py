@@ -83,7 +83,7 @@ def parse_facebook_marketplace_cards(
         # Typical FB Marketplace card text lines: [price, (optional strike price), title, location]
         non_price_lines = [ln for ln in lines if not _PRICE_RE.fullmatch(ln)]
         title = non_price_lines[0] if non_price_lines else f"Facebook Marketplace #{ext_id}"
-        location_text = non_price_lines[-1] if len(non_price_lines) >= 2 else default_city
+        location_text = non_price_lines[-1] if len(non_price_lines) >= 2 else ""
 
         full_url = (
             href

@@ -321,6 +321,18 @@ async def run_provider_for_item(
     # Evaluate candidates (calling optional Ollama vet outside DB transaction).
     evaluated: List[tuple] = []
     for raw in result.listings:
+        if (
+            provider.capabilities.supports_geo
+            and raw.distance_miles is None
+            and raw.location_text
+            and eff_settings.home_lat is not None
+            and eff_settings.home_lon is not None
+        ):
+            loc_coords = await resolve_city_state_coords(raw.location_text)
+            if loc_coords is not None:
+                raw.distance_miles = haversine_miles(
+                    eff_settings.home_lat, eff_settings.home_lon, loc_coords[0], loc_coords[1]
+                )
         ev = evaluate_listing(raw, item_snapshot, eff_settings)
         if ev.passed:
             ev = await vet_deal_with_ai(raw, item_snapshot, ev, eff_settings)

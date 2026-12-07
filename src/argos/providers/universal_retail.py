@@ -48,7 +48,7 @@ _SKIP_DOMAINS = {
     "instagram.com",
 }
 
-_SKIP_URL_SEGMENTS = ("/tips/", "/buying-guides/", "/how-to/", "/blog/")
+_SKIP_URL_SEGMENTS = ("/tips/", "/buying-guides/", "/how-to/", "/blog/", "/review/", "/reviews/", "/award", "/news/", "/press/", "/laptops/for-")
 
 _PRODUCT_SITE_HINTS = {
     "summitracing.com": "summitracing.com/parts",

@@ -1426,7 +1426,14 @@ def create_app(
         if vis not in VALID_WISHLIST_VISIBILITIES:
             raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
 
-        caller_uid = getattr(request.state, "user_id", None)
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            if cfg.argos_require_auth and req.override_payload is None and not getattr(caller, "locale_configured", True):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please set your ZIP code and town/city before adding watches.",
+                )
+            caller_uid = caller.id
         if req.async_research and req.override_payload is None:
             item_id = enqueue_item_research(
                 raw_request=req.raw_request,

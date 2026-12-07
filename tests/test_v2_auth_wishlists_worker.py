@@ -770,3 +770,123 @@ async def test_pushover_dispatch_and_test_notification_endpoint(tmp_path, monkey
     assert po_sent[0]["app_token"] == "server_app_tok"
     assert "Mac Mini M4" in po_sent[0]["title"]
     assert "$420.00" in po_sent[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_locale_metro_resolution_alert_isolation_and_proart_spark_matching(tmp_path, monkeypatch):
+    from argos.geo import suggest_market_slug
+    from argos.inductor import _enforce_request_variant_guards
+    from argos.models import Listing, WatchItem
+    from argos.providers.base import RawListing
+    from argos.scoring import evaluate_listing
+    from argos.telegram_bot import ArgosTelegramBot
+
+    assert suggest_market_slug("Oviedo", lat=28.6607, lon=-81.1134) == "orlando"
+
+    plan = {"required_tokens": ["proart", "p14", "h7407"], "negative_keywords": ["p16"]}
+    _enforce_request_variant_guards("Asus ProArt P14 RTX Spark 128GB", "ASUS ProArt P14", plan)
+    assert "rtx spark|n1x" in plan["required_tokens"]
+    assert "h7407" not in plan["required_tokens"]
+    assert "ryzen" in plan["negative_keywords"]
+    assert "intel" in plan["negative_keywords"]
+    assert "64gb" in plan["negative_keywords"]
+
+    item = WatchItem(
+        id=99,
+        name="ASUS ProArt P14",
+        raw_request="Asus ProArt P14 RTX Spark 128GB",
+        category="electronics",
+        required_tokens=plan["required_tokens"],
+        negative_keywords=plan["negative_keywords"],
+        new_deal_target_usd=6500.0,
+        used_deal_target_usd=5000.0,
+        radius_miles=60,
+    )
+    cfg = Settings(database_url=f"sqlite:///{tmp_path / 'match.db'}", home_postal="32766")
+
+    bb_spark = RawListing(
+        provider="bestbuy_browser",
+        external_id="JJGHGSZW7G",
+        url="https://www.bestbuy.com/product/asus-proart-p14-14-3k-oled-touchscreen-laptop-nvidia-rtx-spark-n1x-20-core-2026-128gb-memory-1tb-storage-neo-white/JJGHGSZW7G",
+        title="Creator pro PC",
+        price_usd=6499.99,
+        condition="new",
+        market_type="retail",
+    )
+    assert evaluate_listing(bb_spark, item, cfg).passed is True
+
+    x86_proart = RawListing(
+        provider="bestbuy_browser",
+        external_id="X86PROART",
+        url="https://www.bestbuy.com/product/asus-proart-p14-14-3k-oled-amd-ryzen-ai-9-hx-370-64gb-memory/SKU1",
+        title='ASUS ProArt P14 14" OLED AMD Ryzen AI 9 HX 370 64GB',
+        price_usd=2299.99,
+        condition="new",
+        market_type="retail",
+    )
+    ev_x86 = evaluate_listing(x86_proart, item, cfg)
+    assert ev_x86.passed is False
+    assert ev_x86.reason.startswith("negative_keyword:")
+
+    app, auth_cfg = _make_auth_client(tmp_path)
+    auth_cfg.telegram_bot_token = "fake-bot-tok"
+    auth_cfg.telegram_chat_id = 8840608868
+    auth_cfg.enable_telegram = True
+
+    with TestClient(app) as client:
+        with get_session() as s:
+            noloc = User(
+                username="oviedouser",
+                email="oviedo@example.com",
+                display_name="Oviedo User",
+                password_hash="",
+                api_token="argos_oviedo_tok",
+                is_admin=False,
+                locale_configured=False,
+                home_postal="",
+                telegram_chat_id=None,
+            )
+            s.add(noloc)
+            s.flush()
+            noloc_id = noloc.id
+            noloc_tok = noloc.api_token
+
+        r_block = client.post(
+            "/api/items/induct",
+            headers={"Authorization": f"Bearer {noloc_tok}"},
+            json={"raw_request": "RTX 3060 12GB", "async_research": True},
+        )
+        assert r_block.status_code == 400
+
+        with get_session() as s:
+            w = WatchItem(user_id=noloc_id, name="RTX 3060 12GB", raw_request="RTX 3060 12GB", category="electronics")
+            s.add(w)
+            s.flush()
+            lst = Listing(
+                watch_item_id=w.id,
+                provider="facebook_browser",
+                external_id="fb-1",
+                url="https://www.facebook.com/marketplace/item/1/",
+                title="RTX 3060 12GB",
+                price_usd=250.0,
+                landed_cost_usd=250.0,
+                condition="used",
+                deal_score=80.0,
+                deal_reason="test",
+            )
+            s.add(lst)
+            s.flush()
+            wid, lid = w.id, lst.id
+
+        bot = ArgosTelegramBot(auth_cfg)
+        sent_chats = []
+
+        async def fake_send_safe(text, reply_markup=None, attempts=3, chat_id=None, fallback_to_default=True):
+            if chat_id is None and not fallback_to_default:
+                return None
+            sent_chats.append(chat_id or auth_cfg.telegram_chat_id)
+            return 123
+
+        monkeypatch.setattr(bot, "_send_safe", fake_send_safe)
+        assert await bot.send_deal_alert(wid, lid, "new_deal") is None
+        assert sent_chats == []

@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 
 from argos.config import Settings
 from argos.models import Listing, WatchItem, utcnow
@@ -53,6 +54,14 @@ def _contains_term(haystack: str, term: str) -> bool:
     if not t:
         return False
     if re.match(r"^[a-z0-9].*[a-z0-9]$", t):
+        is_model_code = (
+            len(t) >= 4
+            and " " not in t
+            and any(c.isalpha() for c in t)
+            and any(c.isdigit() for c in t)
+        )
+        if is_model_code:
+            return bool(re.search(rf"\b{re.escape(t)}[a-z0-9-]*\b", haystack))
         return bool(re.search(rf"\b{re.escape(t)}\b", haystack))
     return t in haystack
 
@@ -117,7 +126,8 @@ def evaluate_listing(
         return EvaluationResult(False, landed, 0.0, "missing_title")
 
     if raw.provider != "stock_page":
-        hay = f"{title} {raw.description or ''}".lower()
+        url_slug = re.sub(r"[-_/]+", " ", urlparse(raw.url or "").path).lower()
+        hay = f"{title} {raw.description or ''} {url_slug}".lower()
 
         for term in _UNIVERSAL_NEGATIVE_TERMS:
             if _contains_term(hay, term):
@@ -231,7 +241,7 @@ async def vet_deal_with_ai(
     sys_prompt = (
         "You verify marketplace/retail deal matches. Reply ONLY with JSON: "
         '{"is_match": true|false, "note": "concise 1-sentence reason"}. '
-        "Reject accessories-only, manuals, wrong vehicle/model variants, or obvious bait listings."
+        "Reject accessories-only, manuals, wrong CPU/GPU/SoC architectures (e.g. x86 AMD Ryzen or Intel when NVIDIA RTX Spark/N1X/ARM is wanted), wrong memory/storage tiers, wrong vehicle/model variants, or marketing overview/review pages."
     )
     is_steep_outlier = bool(
         item.retail_baseline_usd

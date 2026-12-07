@@ -397,6 +397,46 @@ async def _probe_retail_urls_for_prices(
     return prices, src_url, img_urls
 
 
+def _enforce_request_variant_guards(
+    raw_request: str, canonical_name: str, plan: Dict[str, Any]
+) -> None:
+    """Ensure architecture, edition, and capacity modifiers in the request are strictly enforced."""
+    combo = f"{raw_request} {canonical_name}".lower()
+    req_tokens = [str(t).strip().lower() for t in (plan.get("required_tokens") or []) if str(t).strip()]
+    neg_kws = [str(k).strip().lower() for k in (plan.get("negative_keywords") or []) if str(k).strip()]
+
+    def _add_req(entry: str) -> None:
+        if entry not in req_tokens:
+            req_tokens.append(entry)
+
+    def _add_neg(terms: List[str]) -> None:
+        for t in terms:
+            if t not in neg_kws and t not in combo:
+                neg_kws.append(t)
+
+    if "rtx spark" in combo or re.search(r"\bn1x\b", combo):
+        req_tokens = [t for t in req_tokens if t != "h7407"]
+        if not any("spark" in t or "n1x" in t for t in req_tokens):
+            _add_req("rtx spark|n1x")
+        _add_neg([
+            "ryzen", "intel", "core ultra", "snapdragon", "x2 elite",
+            "hx 370", "hx 375", "h7606", "hn7306", "ht5306",
+            "rtx 4060", "rtx 4070", "rtx 5070", "x86", "px13", "pz14",
+        ])
+
+    cap_match = re.search(r"\b(16|24|32|64|128)\s*gb\b", raw_request, re.I)
+    if cap_match and any(k in combo for k in ("proart", "laptop", "macbook", "spark", "pc", "gpu")):
+        cap = cap_match.group(1)
+        if not any(f"{cap}gb" in t or f"{cap} gb" in t for t in req_tokens):
+            _add_req(f"{cap}gb|{cap} gb")
+        other_caps = [f"{c}gb" for c in ("16", "24", "32", "64", "128") if c != cap]
+        other_caps += [f"{c} gb" for c in ("16", "24", "32", "64", "128") if c != cap]
+        _add_neg(other_caps)
+
+    plan["required_tokens"] = req_tokens
+    plan["negative_keywords"] = neg_kws
+
+
 async def _stage3_research_msrp_and_targets(
     canonical_name: str,
     part_number: str,
@@ -431,7 +471,7 @@ async def _stage3_research_msrp_and_targets(
         '{\n'
         '  "search_queries": ["2 to 4 concise marketplace search strings"],\n'
         '  "required_tokens": ["1 to 3 minimal lowercase tokens/synonyms like \'302|sbf\' that MUST appear"],\n'
-        '  "negative_keywords": ["wrong fitment/knockoffs/accessories/junk"],\n'
+        '  "negative_keywords": ["wrong architectures (e.g. x86/ryzen/intel when ARM/Spark requested), competing models, accessories/junk"],\n'
         '  "bundle_components": [{"name": "...", "tokens": ["..."], "used_value_usd": 100, "new_value_usd": 180}],\n'
         '  "retail_baseline_usd": 450.0,\n'
         '  "msrp_source_url": "https://...",\n'
@@ -462,6 +502,7 @@ async def _stage3_research_msrp_and_targets(
             if not used_hits and not cl_samples:
                 plan["used_deal_target_usd"] = round(baseline * 0.60, 2)
     plan.setdefault("name", canonical_name)
+    _enforce_request_variant_guards(raw_request, canonical_name, plan)
     plan.setdefault("category", sector)
     plan["_has_real_evidence"] = bool(llm_succeeded or filtered_prices)
     plan["_filtered_prices"] = filtered_prices
@@ -867,6 +908,9 @@ async def reinduct_item(
         item.category = sector[:100]
         if item_queries:
             item.search_queries = item_queries
+        if plan.get("required_tokens"):
+            item.required_tokens = plan["required_tokens"]
+        _enforce_request_variant_guards(item.raw_request, item.name, plan)
         if plan.get("required_tokens"):
             item.required_tokens = plan["required_tokens"]
         if plan.get("negative_keywords"):
