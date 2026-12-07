@@ -85,3 +85,74 @@ def test_scoring_negative_scam_shipping_and_bundles():
         "craigslist", "5", "https://ex/5", "MSD 8582", price_usd=180.0, distance_miles=58.0, market_type="secondhand"
     )
     assert evaluate_listing(far, item, s).reason == "outside_radius"
+
+
+def test_scheduler_resolves_city_state_coords_when_distance_missing(monkeypatch):
+    import asyncio
+    from argos.db import get_session, init_db
+    from argos.models import Listing, User
+    from argos.providers.base import ProviderCapabilities, ProviderResult
+    from argos.scheduler import run_provider_for_item
+
+    init_db("sqlite:///:memory:")
+    with get_session() as db:
+        owner = db.query(User).first()
+        owner.home_lat = 28.6700
+        owner.home_lon = -81.2081
+        item = WatchItem(
+            user_id=owner.id,
+            name="Test Item",
+            raw_request="Test Item",
+            search_queries=["test item"],
+            required_tokens=["test", "item"],
+            used_deal_target_usd=200.0,
+            radius_miles=30,
+            status="active",
+        )
+        db.add(item)
+        db.flush()
+        item_id = item.id
+
+    class _GeoStubProvider:
+        name = "craigslist"
+        capabilities = ProviderCapabilities(
+            name="craigslist",
+            display_name="Craigslist",
+            market_type="secondhand",
+            supports_geo=True,
+        )
+
+        def is_configured(self, settings):
+            return True
+
+        async def search(self, item, settings):
+            return ProviderResult(
+                listings=[
+                    RawListing(
+                        provider="craigslist",
+                        external_id="far-tx-1",
+                        url="https://dallas.craigslist.org/dal/1.html",
+                        title="Test Item",
+                        price_usd=100.0,
+                        location_text="McKinney, TX",
+                        distance_miles=None,
+                        market_type="secondhand",
+                    )
+                ]
+            )
+
+    async def _fake_resolve(loc_text: str):
+        return (33.1972, -96.6397)
+
+    monkeypatch.setattr("argos.scheduler.get_provider", lambda name: _GeoStubProvider())
+    monkeypatch.setattr("argos.scheduler.resolve_city_state_coords", _fake_resolve)
+
+    s = _settings()
+    asyncio.run(run_provider_for_item(item_id, "craigslist", s))
+    with get_session() as db:
+        saved = db.query(Listing).filter(Listing.external_id == "far-tx-1").first()
+        assert saved is not None
+        assert saved.distance_miles is not None and saved.distance_miles > 900.0
+        assert saved.state == "ignored"
+        assert saved.deal_reason == "outside_radius"
+

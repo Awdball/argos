@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from argos.config import Settings, get_settings
 from argos.db import get_session
-from argos.geo import settings_for_user
+from argos.geo import haversine_miles, resolve_city_state_coords, settings_for_user
 from argos.inductor import upsert_provider_gap
 from argos.providers.link_resolver import domain_of
 from argos.models import (
