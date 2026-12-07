@@ -60,16 +60,18 @@ export interface DealListing {
 export interface RetailerMatrixRow {
   domain: string;
   name: string;
-  trusted: boolean;
-  uncommon: boolean;
-  notes: string;
-  live_price_usd?: number | null;
-  historical_price_usd?: number | null;
+  uncommon?: boolean;
+  notes?: string;
+  price_usd?: number | null;
   display_price_usd?: number | null;
   pct_vs_baseline?: number | null;
+  meets_target?: boolean;
   url?: string | null;
-  has_scraper: boolean;
-  gap_status?: string | null;
+  title?: string;
+  status?: string;
+  status_label?: string;
+  listing_id?: number | null;
+  is_live?: boolean;
 }
 
 export interface WatchItemView {

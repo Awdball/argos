@@ -215,11 +215,18 @@ export function WatchDetailDialog({
                       ) : null}
                     </td>
                     <td data-label="Price" className="num">
-                      {formatMoney(row.display_price_usd)}
+                      {formatMoney(row.price_usd ?? row.display_price_usd)}
+                      {row.status_label ? (
+                        <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+                          {row.status_label}
+                        </div>
+                      ) : null}
                     </td>
                     <td data-label="vs Baseline" className="num">
                       {row.pct_vs_baseline !== null && row.pct_vs_baseline !== undefined
-                        ? `${row.pct_vs_baseline > 0 ? "-" : "+"}${Math.abs(row.pct_vs_baseline)}%`
+                        ? row.pct_vs_baseline === 0
+                          ? "0%"
+                          : `${row.pct_vs_baseline > 0 ? "-" : "+"}${Math.abs(row.pct_vs_baseline)}%`
                         : "—"}
                     </td>
                     {isOwnerView ? (
