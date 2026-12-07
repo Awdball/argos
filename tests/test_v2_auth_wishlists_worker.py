@@ -782,6 +782,10 @@ async def test_locale_metro_resolution_alert_isolation_and_proart_spark_matching
     from argos.telegram_bot import ArgosTelegramBot
 
     assert suggest_market_slug("Oviedo", lat=28.6607, lon=-81.1134) == "orlando"
+    from argos.geo import haversine_miles, resolve_city_state_coords
+    mc = await resolve_city_state_coords("McKinney, TX")
+    assert mc is not None
+    assert haversine_miles(28.6607, -81.1134, mc[0], mc[1]) > 800.0
 
     plan = {"required_tokens": ["proart", "p14", "h7407"], "negative_keywords": ["p16"]}
     _enforce_request_variant_guards("Asus ProArt P14 RTX Spark 128GB", "ASUS ProArt P14", plan)

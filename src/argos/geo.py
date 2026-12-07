@@ -74,7 +74,7 @@ _US_MARKET_METROS: Tuple[Tuple[str, float, float], ...] = (
     ("wichita", 37.6872, -97.3301),
 )
 
-_CITY_STATE_RE = re.compile(r"^([A-Za-z .'-]{2,48}),\s*([A-Za-z]{2})")
+_CITY_STATE_RE = re.compile(r"^([A-Za-z .'-]{2,48}),\s*([A-Za-z]{2})(?:\b|$)")
 _LOCATION_COORD_CACHE: Dict[str, Optional[Tuple[float, float]]] = {}
 
 
