@@ -79,6 +79,7 @@ from argos.models import (
 from argos.providers.base import RawListing
 from argos.providers.link_resolver import domain_of
 from argos.providers.registry import list_providers, load_all_providers
+from argos.specificity import validate_watch_specificity
 from argos.scheduler import (
     SchedulerService,
     apply_listing_feedback,
@@ -192,6 +193,8 @@ class InductRequest(BaseModel):
     is_wishlisted: bool = False
     wishlist_visibility: str = "private"
     wishlist_notes: str = ""
+    pinned_url: str = ""
+    variant_specs: Dict[str, Any] = Field(default_factory=dict)
     shared_viewer_ids: List[int] = Field(default_factory=list)
     override_payload: Optional[Dict[str, Any]] = None
 
@@ -239,6 +242,8 @@ class WatchPatchRequest(BaseModel):
     is_wishlisted: Optional[bool] = None
     wishlist_visibility: Optional[str] = None
     wishlist_notes: Optional[str] = None
+    pinned_url: Optional[str] = None
+    variant_specs: Optional[Dict[str, Any]] = None
     shared_viewer_ids: Optional[List[int]] = None
 
 
@@ -337,6 +342,8 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "pinned_url": getattr(item, "pinned_url", ""),
+        "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "shared_viewer_ids": sorted(
             s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
         ),
@@ -1466,6 +1473,15 @@ def create_app(
         if vis not in VALID_WISHLIST_VISIBILITIES:
             raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
 
+        if req.override_payload is None:
+            ok_spec, spec_err = validate_watch_specificity(
+                req.raw_request,
+                watch_url=req.watch_url or req.pinned_url,
+                watch_mode=req.watch_mode,
+            )
+            if not ok_spec:
+                raise HTTPException(status_code=422, detail=spec_err)
+
         with get_session() as session:
             caller = _require_caller(request, session)
             if cfg.argos_require_auth and req.override_payload is None and not getattr(caller, "locale_configured", True):
@@ -1489,6 +1505,8 @@ def create_app(
                 is_wishlisted=req.is_wishlisted,
                 wishlist_visibility=vis,
                 wishlist_notes=req.wishlist_notes,
+                pinned_url=req.pinned_url,
+                variant_specs=req.variant_specs,
             )
             with get_session() as session:
                 item = session.get(WatchItem, item_id)
@@ -1517,6 +1535,8 @@ def create_app(
             is_wishlisted=req.is_wishlisted,
             wishlist_visibility=vis,
             wishlist_notes=req.wishlist_notes,
+            pinned_url=req.pinned_url,
+            variant_specs=req.variant_specs,
         )
         with get_session() as session:
             item = session.get(WatchItem, item_id)
@@ -1554,6 +1574,15 @@ def create_app(
 
         for req in body.items:
             override = dict(req.override_payload) if req.override_payload else None
+            if override is None:
+                ok_spec, spec_err = validate_watch_specificity(
+                    req.raw_request,
+                    watch_url=req.watch_url or req.pinned_url,
+                    watch_mode=req.watch_mode,
+                )
+                if not ok_spec:
+                    errors.append({"raw_request": req.raw_request, "error": spec_err})
+                    continue
             candidate_keys = [_norm(req.raw_request)]
             if override and override.get("name"):
                 candidate_keys.append(_norm(str(override["name"])))
@@ -1629,7 +1658,7 @@ def create_app(
             item.updated_at = utcnow()
             owner_id = item.user_id
             touches_wishlist = any(
-                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
+                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "pinned_url", "variant_specs", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
             )
             session.flush()
             session.refresh(item)

@@ -430,6 +430,17 @@ export async function handleRequest(request, env) {
                       </div>
                     </div>
                   </div>
+                  ${(() => {
+                    const vs = item.variant_specs && typeof item.variant_specs === "object" ? item.variant_specs : {};
+                    const chips = [];
+                    if (vs.gender) chips.push(`Gender: ${vs.gender}`);
+                    if (vs.size) chips.push(`Size: ${vs.size}`);
+                    if (Array.isArray(vs.colors) && vs.colors.length) chips.push(`Color: ${vs.colors.join(" / ")}`);
+                    if (Array.isArray(vs.must_include) && vs.must_include.length) chips.push(`Version: ${vs.must_include.join(", ")}`);
+                    return chips.length
+                      ? `<div class="badges" style="margin-top:.55rem;">${chips.map((c) => `<span class="badge">${escapeHtml(c)}</span>`).join("")}</div>`
+                      : "";
+                  })()}
                   ${item.wishlist_notes ? `<p class="notes" style="margin-top:.65rem;">${escapeHtml(item.wishlist_notes)}</p>` : ""}
                 </div>
                 <div>

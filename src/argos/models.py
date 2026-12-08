@@ -191,6 +191,8 @@ class WatchItem(Base):
     is_wishlisted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     wishlist_visibility: Mapped[str] = mapped_column(String(32), default="private", nullable=False)
     wishlist_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    pinned_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    variant_specs: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
     induction_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)

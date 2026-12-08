@@ -34,6 +34,12 @@ export function WatchDetailDialog({
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [vis, setVis] = useState<WishlistVisibility>("private");
   const [wlNotes, setWlNotes] = useState("");
+  const [pinnedUrl, setPinnedUrl] = useState("");
+  const [vsGender, setVsGender] = useState("");
+  const [vsSize, setVsSize] = useState("");
+  const [vsColors, setVsColors] = useState("");
+  const [vsInclude, setVsInclude] = useState("");
+  const [vsExclude, setVsExclude] = useState("");
   const [sharedIds, setSharedIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -47,6 +53,13 @@ export function WatchDetailDialog({
     setIsWishlisted(Boolean(item.is_wishlisted));
     setVis(item.wishlist_visibility || "private");
     setWlNotes(item.wishlist_notes || "");
+    setPinnedUrl(item.pinned_url || "");
+    const vs = item.variant_specs || {};
+    setVsGender(vs.gender || "");
+    setVsSize(vs.size || "");
+    setVsColors((vs.colors || []).join(", "));
+    setVsInclude((vs.must_include || []).join(", "));
+    setVsExclude((vs.must_exclude || []).join(", "));
     setSharedIds(item.shared_viewer_ids || []);
   }, [item]);
 
@@ -77,6 +90,14 @@ export function WatchDetailDialog({
           is_wishlisted: isWishlisted,
           wishlist_visibility: vis,
           wishlist_notes: wlNotes.trim(),
+          pinned_url: pinnedUrl.trim(),
+          variant_specs: {
+            ...(vsGender.trim() ? { gender: vsGender.trim() } : {}),
+            ...(vsSize.trim() ? { size: vsSize.trim() } : {}),
+            ...(vsColors.trim() ? { colors: vsColors.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+            ...(vsInclude.trim() ? { must_include: vsInclude.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+            ...(vsExclude.trim() ? { must_exclude: vsExclude.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+          },
           shared_viewer_ids: vis === "selected_users" ? sharedIds : undefined,
         }),
       });
@@ -423,6 +444,51 @@ export function WatchDetailDialog({
               </div>
             </div>
           ) : null}
+
+          <fieldset className="field" style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "0.75rem", marginTop: "0.75rem" }}>
+            <legend style={{ fontSize: "0.85rem", fontWeight: 600, padding: "0 0.35rem" }}>
+              Exact Version &amp; Apparel Preferences
+            </legend>
+            <div className="field">
+              <label htmlFor="wd-pinned-url">Pinned Product URL (always used as primary wishlist link)</label>
+              <input
+                id="wd-pinned-url"
+                type="url"
+                placeholder="https://... (locks exact SKU/edition, e.g. LEAF/PRO page)"
+                value={pinnedUrl}
+                onChange={(e) => setPinnedUrl(e.target.value)}
+              />
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0.5rem" }}>
+              <div className="field">
+                <label htmlFor="wd-gender">Gender</label>
+                <select id="wd-gender" value={vsGender} onChange={(e) => setVsGender(e.target.value)}>
+                  <option value="">Any</option>
+                  <option value="mens">Men&apos;s</option>
+                  <option value="womens">Women&apos;s</option>
+                  <option value="unisex">Unisex</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="wd-size">Size</label>
+                <input id="wd-size" type="text" placeholder="L, XL, 10.5..." value={vsSize} onChange={(e) => setVsSize(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-colors">Preferred Colors</label>
+                <input id="wd-colors" type="text" placeholder="Crocodile, Black" value={vsColors} onChange={(e) => setVsColors(e.target.value)} />
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.5rem", marginTop: "0.4rem" }}>
+              <div className="field">
+                <label htmlFor="wd-must-inc">Required Edition Tokens (use | for OR)</label>
+                <input id="wd-must-inc" type="text" placeholder="LEAF|PRO" value={vsInclude} onChange={(e) => setVsInclude(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-must-exc">Excluded Edition Tokens</label>
+                <input id="wd-must-exc" type="text" placeholder="Commercial, SL, SV" value={vsExclude} onChange={(e) => setVsExclude(e.target.value)} />
+              </div>
+            </div>
+          </fieldset>
 
           <div className="action-group" style={{ display: "flex", justifyContent: "space-between", marginTop: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
             <HintButton

@@ -17,7 +17,10 @@ from argos.companion import (
 from argos.config import Settings
 from argos.db import get_session
 from argos.models import User, WatchItem, utcnow
+import re
+from urllib.parse import urlparse
 from argos.providers.link_resolver import domain_of, is_non_retail_source_url
+from argos.scoring import _contains_term, _matches_required_tokens, matches_variant_specs
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,24 @@ def _friendly_retailer_name(url: str, raw_name: str, tr_map: Dict[str, str]) -> 
         stem = dom.split(".")[0]
         return stem.capitalize() if stem else dom
     return clean or "Retailer"
+
+
+
+def _url_passes_variant_guard(item: WatchItem, url: str, title: str = "") -> bool:
+    """Verify a scraped benchmark/listing URL doesn't contradict item variant_specs or negative_keywords."""
+    slug = re.sub(r"[-_/]+", " ", urlparse(url or "").path).lower()
+    hay = f"{title or ''} {slug}".lower().strip()
+    if not hay:
+        return True
+    for neg in item.negative_keywords or []:
+        if _contains_term(hay, str(neg)):
+            return False
+    v_specs = getattr(item, "variant_specs", None)
+    if isinstance(v_specs, dict) and v_specs:
+        ok, _ = matches_variant_specs(hay, v_specs)
+        if not ok:
+            return False
+    return True
 
 
 def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str, Any]]:
@@ -52,6 +73,18 @@ def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str
                 tr_name_map[dom] = str(tr["name"]).strip()
 
     by_domain: Dict[str, Dict[str, Any]] = {}
+
+    # 0. User-pinned canonical product URL (highest priority, overrides same-domain scraped links)
+    pinned_url = (getattr(item, "pinned_url", "") or "").strip()
+    if pinned_url.startswith(("https://", "http://")) and not is_non_retail_source_url(pinned_url):
+        pdom = domain_of(pinned_url) or "pinned"
+        by_domain[pdom] = {
+            "domain": pdom,
+            "name": _friendly_retailer_name(pinned_url, "", tr_name_map),
+            "price_usd": round(float(item.retail_baseline_usd), 2) if item.retail_baseline_usd else None,
+            "url": pinned_url,
+            "kind": "pinned",
+        }
 
     # 1. Live matched retail listings (highest priority, real prices)
     retail_listings = [
@@ -88,6 +121,7 @@ def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str
         and (b.url or "").strip() not in expired_urls
         and (b.url or "").startswith(("https://", "http://"))
         and not is_non_retail_source_url(b.url or "")
+        and _url_passes_variant_guard(item, b.url or "", getattr(b, "title", "") or "")
     ]
     for bm in sorted(retail_bms, key=lambda b: b.price_usd):
         dom = domain_of(bm.url)
@@ -123,6 +157,8 @@ def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str
             continue
         tr_url = str(tr.get("url") or "").strip()
         if tr_url.startswith(("https://", "http://")) and not is_non_retail_source_url(tr_url):
+            if not _url_passes_variant_guard(item, tr_url, str(tr.get("name") or "")):
+                continue
             link = tr_url
         else:
             link = f"https://{dom}"
@@ -135,7 +171,7 @@ def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str
         }
 
     options = list(by_domain.values())
-    kind_rank = {"listing": 0, "benchmark": 1, "watch_url": 2, "trusted_retailer": 3}
+    kind_rank = {"pinned": 0, "listing": 1, "benchmark": 2, "watch_url": 3, "trusted_retailer": 4}
     options.sort(
         key=lambda o: (
             kind_rank.get(str(o.get("kind")), 9),
@@ -190,6 +226,8 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
                 "name": item.name,
                 "category": item.category,
                 "wishlist_notes": item.wishlist_notes or "",
+                "pinned_url": (getattr(item, "pinned_url", "") or "").strip(),
+                "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
                 "retail_baseline_usd": item.retail_baseline_usd,
                 "target_price_usd": item.new_deal_target_usd,
                 "current_price_usd": top["price_usd"] if top else None,

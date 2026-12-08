@@ -657,6 +657,8 @@ async def induct_item(
     is_wishlisted: bool = False,
     wishlist_visibility: str = "private",
     wishlist_notes: str = "",
+    pinned_url: str = "",
+    variant_specs: Optional[Dict[str, Any]] = None,
     existing_item_id: Optional[int] = None,
 ) -> int:
     """Research an item via 4 staged steps outside any DB transaction, then persist."""
@@ -834,6 +836,8 @@ async def induct_item(
                 is_wishlisted=bool(is_wishlisted),
                 wishlist_visibility=wishlist_visibility or "private",
                 wishlist_notes=(wishlist_notes or "").strip(),
+                pinned_url=(pinned_url or "").strip(),
+                variant_specs=dict(variant_specs or {}),
                 induction_summary=str(plan.get("induction_summary") or ""),
                 image_url=str(image_meta.get("image_url") or ""),
                 image_data=image_meta.get("image_data"),
@@ -1050,6 +1054,8 @@ def enqueue_item_research(
     is_wishlisted: bool = False,
     wishlist_visibility: str = "private",
     wishlist_notes: str = "",
+    pinned_url: str = "",
+    variant_specs: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Create a provisional WatchItem immediately and queue background research."""
     mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
@@ -1090,6 +1096,8 @@ def enqueue_item_research(
             is_wishlisted=bool(is_wishlisted),
             wishlist_visibility=vis,
             wishlist_notes=(wishlist_notes or "").strip(),
+            pinned_url=(pinned_url or "").strip(),
+            variant_specs=dict(variant_specs or {}),
             induction_summary=(
                 f"Monitoring {clean_url} for back-in-stock availability..."
                 if mode == "in_stock"

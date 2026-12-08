@@ -81,6 +81,124 @@ def _matches_required_tokens(haystack: str, required_tokens: list) -> bool:
     return True
 
 
+
+_GENDER_GROUPS = {
+    "mens": (r"\bmen'?s\b", r"\bmale\b", r"\bfor\s+men\b"),
+    "womens": (r"\bwomen'?s\b", r"\bfemale\b", r"\bladies\b", r"\bfor\s+women\b"),
+}
+
+_SIZE_SYNONYMS = {
+    "xs": (r"\bxs\b", r"\bx-?small\b", r"\bextra\s*small\b"),
+    "s": (r"\bsmall\b", r"\bsize\s+s\b", r"\bsz\s+s\b", r"\(\s*s\s*\)"),
+    "m": (r"\bmedium\b", r"\bsize\s+m\b", r"\bsz\s+m\b", r"\(\s*m\s*\)"),
+    "l": (r"\blarge\b", r"\bsize\s+l\b", r"\bsz\s+l\b", r"\(\s*l\s*\)"),
+    "xl": (r"\bxl\b", r"\bx-?large\b", r"\bextra\s*large\b"),
+    "xxl": (r"\bxxl\b", r"\b2xl\b", r"\b2x-?large\b", r"\bxx-?large\b"),
+    "xxxl": (r"\bxxxl\b", r"\b3xl\b", r"\b3x-?large\b"),
+}
+
+_SIZE_ALIASES = {
+    "x-small": "xs", "extra small": "xs", "xs": "xs",
+    "small": "s", "sm": "s", "s": "s",
+    "medium": "m", "med": "m", "m": "m",
+    "large": "l", "lg": "l", "l": "l",
+    "x-large": "xl", "extra large": "xl", "xl": "xl",
+    "xx-large": "xxl", "2xl": "xxl", "xxl": "xxl",
+    "xxx-large": "xxxl", "3xl": "xxxl", "xxxl": "xxxl",
+}
+
+_KNOWN_COLORS = (
+    "black", "white", "gray", "grey", "charcoal", "silver", "blue", "navy",
+    "red", "crimson", "burgundy", "maroon", "green", "olive", "ranger green",
+    "crocodile", "coyote", "tan", "khaki", "wolf", "brown", "orange", "yellow",
+    "purple", "pink", "teal", "turquoise", "beige", "camo", "multicam",
+)
+
+
+def _normalize_gender(val: str) -> str:
+    g = (val or "").strip().lower().replace("'", "")
+    if g in ("men", "mens", "male", "m"):
+        return "mens"
+    if g in ("women", "womens", "female", "ladies", "w", "f"):
+        return "womens"
+    if g in ("unisex", "any"):
+        return "unisex"
+    return ""
+
+
+def _normalize_size(val: str) -> str:
+    s = (val or "").strip().lower()
+    return _SIZE_ALIASES.get(s, s)
+
+
+def matches_variant_specs(haystack: str, variant_specs: Optional[dict]) -> Tuple[bool, str]:
+    """Deterministically check a listing/benchmark haystack against WatchItem.variant_specs.
+
+    Enforces must_exclude, must_include (supports '|' OR alternatives), gender,
+    clothing size, and color preferences without any LLM calls.
+    """
+    if not isinstance(variant_specs, dict) or not variant_specs:
+        return True, ""
+    hay = (haystack or "").lower()
+
+    # 1. Excluded variant/edition tokens (e.g., "Commercial", "SV", "SL")
+    for ex in variant_specs.get("must_exclude") or []:
+        term = str(ex or "").strip()
+        if term and _contains_term(hay, term):
+            return False, f"variant_excluded:{term}"
+
+    # 2. Required variant/edition tokens (e.g., ["LEAF|PRO"] or ["LEAF", "Gen 2"])
+    must_inc = [x for x in (variant_specs.get("must_include") or []) if str(x or "").strip()]
+    if must_inc and not _matches_required_tokens(hay, must_inc):
+        return False, "variant_missing_required"
+
+    # 3. Gender constraint: hard-reject opposite gender if explicitly stated
+    want_gender = _normalize_gender(str(variant_specs.get("gender") or ""))
+    if want_gender in ("mens", "womens"):
+        other = "womens" if want_gender == "mens" else "mens"
+        has_other = any(re.search(pat, hay) for pat in _GENDER_GROUPS[other])
+        has_want = any(re.search(pat, hay) for pat in _GENDER_GROUPS[want_gender])
+        if has_other and not has_want:
+            return False, f"variant_gender_mismatch:{other}"
+
+    # 4. Apparel size constraint: hard-reject if a conflicting explicit size appears
+    want_size_raw = str(variant_specs.get("size") or "").strip()
+    if want_size_raw:
+        want_size = _normalize_size(want_size_raw)
+        if want_size in _SIZE_SYNONYMS:
+            has_want_sz = any(re.search(pat, hay) for pat in _SIZE_SYNONYMS[want_size])
+            if not has_want_sz:
+                for sz_key, pats in _SIZE_SYNONYMS.items():
+                    if sz_key == want_size:
+                        continue
+                    if any(re.search(pat, hay) for pat in pats):
+                        return False, f"variant_size_mismatch:{sz_key}"
+        else:
+            # Numeric shoe/waist size (e.g. "10.5", "32x32")
+            want_pat = rf"\b(?:size\s*|sz\s*)?{re.escape(want_size)}\b"
+            if not re.search(want_pat, hay):
+                # Only reject if another explicit "size X" is present
+                m_other = re.search(r"\b(?:size|sz)\s+([0-9]{1,2}(?:\.5)?(?:x[0-9]{2})?)\b", hay)
+                if m_other and m_other.group(1).lower() != want_size:
+                    return False, f"variant_size_mismatch:{m_other.group(1)}"
+
+    # 5. Color preference: hard-reject only if an explicit different color is stated and no preferred color matches
+    raw_colors = variant_specs.get("colors") or []
+    if isinstance(raw_colors, str):
+        raw_colors = [c.strip() for c in raw_colors.split(",") if c.strip()]
+    want_colors = [str(c).strip().lower() for c in raw_colors if str(c).strip()]
+    if want_colors:
+        has_want_color = any(_contains_term(hay, c) for c in want_colors)
+        if not has_want_color:
+            for known in _KNOWN_COLORS:
+                if known in want_colors:
+                    continue
+                if _contains_term(hay, known):
+                    return False, f"variant_color_mismatch:{known}"
+
+    return True, ""
+
+
 def evaluate_listing(
     raw: RawListing,
     item: WatchItem,
@@ -139,6 +257,10 @@ def evaluate_listing(
 
         if not _matches_required_tokens(hay, item.required_tokens or []):
             return EvaluationResult(False, landed, 0.0, "missing_required_token")
+
+        v_ok, v_reason = matches_variant_specs(hay, getattr(item, "variant_specs", None))
+        if not v_ok:
+            return EvaluationResult(False, landed, 0.0, v_reason)
     else:
         hay = f"{title} {raw.description or ''}".lower()
 

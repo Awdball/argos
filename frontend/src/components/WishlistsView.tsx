@@ -144,7 +144,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                     const isClaimed = Boolean(item.claim?.is_claimed);
                     const claimedByMe = Boolean(item.claim?.claimed_by_me);
                     const safeRetailRows = (item.retailer_matrix || []).filter((r) => Boolean(safeHref(r.url)));
-                    const primaryHref = safeHref(item.best_retail?.url || safeRetailRows[0]?.url || item.watch_url);
+                    const primaryHref = safeHref(item.pinned_url || item.best_retail?.url || safeRetailRows[0]?.url || item.watch_url);
                     const primaryName = item.best_retail?.name || safeRetailRows[0]?.name || "Retailer";
                     const primaryPrice = item.best_retail?.price_usd ?? safeRetailRows[0]?.price_usd;
                     return (

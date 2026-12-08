@@ -491,6 +491,8 @@ def build_item_companion_view(
         "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "pinned_url": getattr(item, "pinned_url", ""),
+        "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "shared_viewer_ids": sorted(
             s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
         ),

@@ -19,6 +19,7 @@ from telegram.ext import (
 from argos.config import Settings
 from argos.db import get_session
 from argos.inductor import induct_item, reinduct_item
+from argos.specificity import validate_watch_specificity
 from argos.models import ApiUsageLog, Listing, ProviderGap, WatchItem
 from argos.providers.registry import get_provider, list_providers
 from argos.scheduler import apply_listing_feedback, build_close_to_target_digest, effective_interval_minutes, run_item_scan_now
@@ -452,6 +453,15 @@ class ArgosTelegramBot:
         elif raw.lower().startswith("hot:"):
             is_hot = True
             raw = raw[4:].strip()
+
+        ok_spec, spec_err = validate_watch_specificity(raw)
+        if not ok_spec:
+            await self._reply_safe(
+                update.message,
+                f"⛔ {html.escape(spec_err)}",
+                parse_mode=ParseMode.HTML,
+            )
+            return
 
         # Best-effort ack: never abort induction if Telegram has a transient hiccup.
         await self._reply_safe(

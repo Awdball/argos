@@ -1,3 +1,11 @@
+export interface VariantSpecs {
+  gender?: string;
+  size?: string;
+  colors?: string[];
+  must_include?: string[];
+  must_exclude?: string[];
+}
+
 export interface UserProfile {
   id: number;
   username: string;
@@ -106,6 +114,8 @@ export interface WatchItemView {
   is_wishlisted: boolean;
   wishlist_visibility: WishlistVisibility;
   wishlist_notes: string;
+  pinned_url?: string;
+  variant_specs?: VariantSpecs;
   shared_viewer_ids: number[];
   induction_summary: string;
   image_url: string;
