@@ -1,5 +1,6 @@
 """Tests for the automated Argos E2E functional validator & live audit endpoint."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from argos.api import create_app
@@ -64,3 +65,62 @@ def test_validator_synthetic_e2e_and_live_audit(tmp_path):
         body = res.json()
         assert body["ok"] is True
         assert body["summary"]["passed"] == body["summary"]["total"]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_skips_unresearched_deal_and_companion_emits_provenance(tmp_path):
+    from argos.companion import build_item_companion_view
+    from argos.scheduler import SchedulerService
+
+    db_url = f"sqlite:///{tmp_path / 'sched_prov.db'}"
+    init_db(db_url)
+    settings = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
+
+    with get_session() as s:
+        u = s.query(User).first()
+        queued = WatchItem(
+            user_id=u.id,
+            name="LEGO Art LOVE 31214",
+            raw_request="LEGO Art LOVE 31214",
+            research_status="queued",
+            watch_mode="deal",
+            active_providers=["salterracing"],
+            status="active",
+        )
+        ready = WatchItem(
+            user_id=u.id,
+            name="LEGO Art LOVE 31214",
+            raw_request="LEGO Art LOVE 31214",
+            retail_baseline_usd=79.99,
+            new_deal_target_usd=65.0,
+            research_status="ready",
+            watch_mode="deal",
+            trusted_retailers=[{"name": "LEGO", "domain": "lego.com", "url": "https://www.lego.com/en-us/product/love-31214"}],
+            status="active",
+        )
+        s.add_all([queued, ready])
+        s.flush()
+        s.add(
+            PriceBenchmark(
+                watch_item_id=ready.id,
+                source="msrp_induction",
+                market_type="new",
+                price_usd=79.99,
+                url="https://www.lego.com/en-us/product/love-31214",
+                title="LOVE 31214",
+            )
+        )
+        s.flush()
+        ready_id = ready.id
+
+    svc = SchedulerService(settings)
+    res = await svc.run_due_checks()
+    assert all(r["watch_item_id"] != 1 for r in res)
+
+    with get_session() as s:
+        it = s.get(WatchItem, ready_id)
+        view = build_item_companion_view(it, {}, settings)
+        assert view["retail_baseline_provenance"]
+        assert "lego.com" in view["retail_baseline_provenance"][0]
+        assert view["retailer_matrix"][0]["source_detail"]
+        assert "MSRP" in view["retailer_matrix"][0]["source_detail"]

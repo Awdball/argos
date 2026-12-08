@@ -3,6 +3,11 @@ import { AdminView, applyArgosTheme, ProfileDialog } from "./components/AdminAnd
 import { InviteOnboardingView, ResetPasswordView, SignInView } from "./components/AuthViews";
 import { DealFeedbackStrip } from "./components/DealFeedbackStrip";
 import { HintButton } from "./components/HintButton";
+import {
+  PriceProvenanceTip,
+  buildBaselineLines,
+  buildBestObservedLines,
+} from "./components/PriceProvenanceTip";
 import { TargetPriceReasoning } from "./components/TargetPriceReasoning";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
 import { WishlistsView } from "./components/WishlistsView";
@@ -877,13 +882,21 @@ export function App() {
                       <div className="price-strip">
                         <div>
                           <span className="price-cell-label">Retail Baseline</span>
-                          <span className="price-cell-val">{formatMoney(item.retail_baseline_usd)}</span>
+                          <PriceProvenanceTip
+                            valueText={formatMoney(item.retail_baseline_usd)}
+                            title="Where Retail Baseline Came From"
+                            ariaLabel={`Retail baseline ${formatMoney(item.retail_baseline_usd)} — show source`}
+                            lines={buildBaselineLines(item)}
+                          />
                         </div>
                         <div>
                           <span className="price-cell-label">Best Observed</span>
-                          <span className="price-cell-val">
-                            {formatMoney(item.best_retail?.price_usd ?? topDeal?.landed_cost_usd)}
-                          </span>
+                          <PriceProvenanceTip
+                            valueText={formatMoney(item.best_retail?.price_usd ?? topDeal?.landed_cost_usd)}
+                            title="Where Best Observed Price Came From"
+                            ariaLabel={`Best observed price ${formatMoney(item.best_retail?.price_usd ?? topDeal?.landed_cost_usd)} — show source`}
+                            lines={buildBestObservedLines(item, topDeal)}
+                          />
                         </div>
                         <div>
                           <span className="price-cell-label">Target</span>

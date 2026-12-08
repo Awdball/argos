@@ -291,6 +291,14 @@ def parse_stock_page(raw_html: str, url: str = "") -> StockPageStatus:
             btext = (btn.get("value") or btn.get_text(" ", strip=True) or "").strip().lower()
             if any(act in btext for act in ("add to cart", "add to bag", "buy now")):
                 if btn.has_attr("disabled") or btn.get("aria-disabled") == "true":
+                    if "target.com" in urlparse(url or "").netloc.lower() and price_usd is None:
+                        return StockPageStatus(
+                            None,
+                            "Target shell disabled placeholder (Redsky inventory/pricing withheld by WAF)",
+                            title,
+                            price_usd,
+                            image_url,
+                        )
                     return StockPageStatus(False, "Add-to-cart button disabled", title, price_usd, image_url)
                 return StockPageStatus(True, f"Active '{btext}' button in main product block", title, price_usd, image_url)
 

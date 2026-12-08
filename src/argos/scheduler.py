@@ -750,6 +750,16 @@ class SchedulerService:
 
     async def _research_loop(self) -> None:
         load_all_providers()
+        # Recover any watches left mid-research from an interrupted worker pod restart.
+        with get_session() as session:
+            stale_researching = session.scalars(
+                select(WatchItem).where(WatchItem.research_status == "researching")
+            ).all()
+            for it in stale_researching:
+                it.research_status = "queued"
+                it.induction_summary = "Re-queued after worker restart; resuming market research..."
+            if stale_researching:
+                logger.info("Re-queued %d interrupted researching watch(es) on startup.", len(stale_researching))
         await asyncio.sleep(1.5)
         while not self._stop_event.is_set():
             try:
@@ -805,6 +815,8 @@ class SchedulerService:
         with get_session() as session:
             items = session.scalars(select(WatchItem).where(WatchItem.status == "active")).all()
             for item in items:
+                if getattr(item, "watch_mode", "deal") != "in_stock" and getattr(item, "research_status", "ready") != "ready":
+                    continue
                 states = {
                     rs.provider: rs
                     for rs in session.scalars(

@@ -80,6 +80,8 @@ export interface RetailerMatrixRow {
   status_label?: string;
   listing_id?: number | null;
   is_live?: boolean;
+  source_detail?: string;
+  observed_at?: string | null;
 }
 
 export interface WatchItemView {
@@ -99,6 +101,7 @@ export interface WatchItemView {
   required_tokens: unknown[];
   negative_keywords: string[];
   retail_baseline_usd?: number | null;
+  retail_baseline_provenance?: string[];
   new_deal_target_usd?: number | null;
   used_deal_target_usd?: number | null;
   deal_likelihood: string;
@@ -128,6 +131,10 @@ export interface WatchItemView {
     url: string;
     meets_target?: boolean;
     pct_vs_baseline?: number | null;
+    is_live?: boolean;
+    status_label?: string;
+    source_detail?: string;
+    observed_at?: string | null;
   } | null;
   best_secondhand?: DealListing | null;
   viable_secondhand_deals: DealListing[];

@@ -294,3 +294,15 @@ async def test_fetch_stock_page_falls_back_to_chromium_for_js_spa(monkeypatch):
     assert status.in_stock is True
     assert status.price_usd == 149.0
     assert status.title == "Hydrated SPA Product"
+
+
+def test_target_disabled_placeholder_without_price_is_indeterminate():
+    html = """
+    <html><body><main>
+      <h1>LEGO Art LOVE Collectible Building Set 31214</h1>
+      <button type="button" disabled="">Add to cart</button>
+    </main></body></html>
+    """
+    st = parse_stock_page(html, "https://www.target.com/p/lego-art-love/-/A-92538309")
+    assert st.in_stock is None
+    assert "Target" in st.reason or "withheld" in st.reason

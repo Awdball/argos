@@ -4,6 +4,7 @@ import type { UserProfile, WatchItemView, WishlistVisibility } from "../types";
 import { DealFeedbackStrip } from "./DealFeedbackStrip";
 import { HintButton } from "./HintButton";
 import { NativeDialog } from "./NativeDialog";
+import { PriceProvenanceTip, buildRetailerRowLines } from "./PriceProvenanceTip";
 
 interface WatchDetailDialogProps {
   item: WatchItemView | null;
@@ -264,12 +265,13 @@ export function WatchDetailDialog({
                       ) : null}
                     </td>
                     <td data-label="Price" className="num">
-                      {formatMoney(row.price_usd ?? row.display_price_usd)}
-                      {row.status_label ? (
-                        <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                          {row.status_label}
-                        </div>
-                      ) : null}
+                      <PriceProvenanceTip
+                        valueText={formatMoney(row.price_usd ?? row.display_price_usd)}
+                        title={`${row.name} Price Source`}
+                        ariaLabel={`${row.name} price ${formatMoney(row.price_usd ?? row.display_price_usd)} — show where this price was seeded from`}
+                        lines={buildRetailerRowLines(row)}
+                        subtleSubtext={row.status_label || null}
+                      />
                     </td>
                     <td data-label="vs Baseline" className="num">
                       {row.pct_vs_baseline !== null && row.pct_vs_baseline !== undefined

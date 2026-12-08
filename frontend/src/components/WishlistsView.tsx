@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 import { apiJson, formatMoney, safeHref } from "../lib/api";
 import type { WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
 import { HintButton } from "./HintButton";
+import {
+  PriceProvenanceTip,
+  buildBaselineLines,
+  buildBestObservedLines,
+} from "./PriceProvenanceTip";
 import { TargetPriceReasoning } from "./TargetPriceReasoning";
 
 interface WishlistsViewProps {
@@ -178,17 +183,21 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                         <div className="price-strip">
                           <div>
                             <span className="price-cell-label">Retail Baseline</span>
-                            <span className="price-cell-val">
-                              {formatMoney(item.retail_baseline_usd)}
-                            </span>
+                            <PriceProvenanceTip
+                              valueText={formatMoney(item.retail_baseline_usd)}
+                              title="Where Retail Baseline Came From"
+                              lines={buildBaselineLines(item)}
+                            />
                           </div>
                           <div>
                             <span className="price-cell-label">Best Observed</span>
-                            <span className="price-cell-val">
-                              {formatMoney(
+                            <PriceProvenanceTip
+                              valueText={formatMoney(
                                 item.best_retail?.price_usd ?? item.best_secondhand?.landed_cost_usd
                               )}
-                            </span>
+                              title="Where Best Observed Price Came From"
+                              lines={buildBestObservedLines(item)}
+                            />
                           </div>
                           <div>
                             <span className="price-cell-label">Target</span>

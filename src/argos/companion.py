@@ -128,6 +128,7 @@ def build_item_companion_view(
                 "title": lst.title,
                 "listing_id": lst.id,
                 "provider": lst.provider,
+                "deal_reason": lst.deal_reason or "",
                 "is_live": True,
                 "last_seen_at": lst.last_seen_at.isoformat() if lst.last_seen_at else None,
             }
@@ -159,9 +160,11 @@ def build_item_companion_view(
             bench_by_domain[dom] = {
                 "domain": dom,
                 "name": friendly_name,
+                "raw_source": raw_src,
                 "price_usd": b.price_usd,
                 "url": b.url,
                 "title": b.title,
+                "observed_at": b.observed_at.isoformat() if b.observed_at else None,
                 "is_live": False,
             }
 
@@ -194,6 +197,13 @@ def build_item_companion_view(
             url = live["url"]
             title = live["title"]
             is_live = True
+            verified_note = (
+                "vendor-verified"
+                if "[vendor verified]" in (live.get("deal_reason") or "")
+                else "direct storefront scan"
+            )
+            source_detail = f"Live {live['provider']} scan ({verified_note}) from {clean_dom}"
+            observed_at = live.get("last_seen_at")
         elif gap and any(code in (gap.reason or "") for code in ("403", "429", "503", "anti-bot")):
             status = "blocked"
             status_label = "Anti-Bot Blocked"
@@ -201,6 +211,12 @@ def build_item_companion_view(
             url = bench["url"] if bench else (tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}")
             title = gap.reason
             is_live = False
+            source_detail = (
+                f"Seeded from {bench['raw_source'] or clean_dom} research reference; live scan hit WAF/anti-bot ({gap.reason[:100]})"
+                if bench
+                else f"Anti-bot / WAF blocked automated scan: {gap.reason[:120]}"
+            )
+            observed_at = bench.get("observed_at") if bench else None
         elif gap:
             status = "unstructured"
             status_label = "Needs Custom Scraper"
@@ -208,6 +224,12 @@ def build_item_companion_view(
             url = bench["url"] if bench else (tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}")
             title = gap.reason
             is_live = False
+            source_detail = (
+                f"Seeded from {bench['raw_source'] or clean_dom} research reference; live scan failed ({gap.reason[:100]})"
+                if bench
+                else f"Needs custom scraper: {gap.reason[:120]}"
+            )
+            observed_at = bench.get("observed_at") if bench else None
         elif bench:
             meets = bool(
                 item.new_deal_target_usd is not None
@@ -219,6 +241,14 @@ def build_item_companion_view(
             url = bench["url"]
             title = bench["title"]
             is_live = False
+            raw_src = bench.get("raw_source") or clean_dom
+            src_desc = (
+                "initial 4-stage MSRP lookup"
+                if raw_src == "msrp_induction"
+                else ("manual user purchase/benchmark" if raw_src == "user_purchased" else f"initial search snippet/page ({raw_src})")
+            )
+            source_detail = f"Seeded from {src_desc} on {clean_dom} (pre-live scan reference)"
+            observed_at = bench.get("observed_at")
         else:
             status = "awaiting_scan"
             status_label = "Awaiting Scan"
@@ -226,6 +256,8 @@ def build_item_companion_view(
             url = tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}"
             title = ""
             is_live = False
+            source_detail = f"Vetted retailer ({clean_dom}) queued for its first automated price scan"
+            observed_at = None
 
         retailer_matrix.append(
             {
@@ -244,6 +276,8 @@ def build_item_companion_view(
                 "status_label": status_label,
                 "listing_id": live.get("listing_id") if live else None,
                 "is_live": is_live,
+                "source_detail": source_detail,
+                "observed_at": observed_at,
                 "notes": notes,
                 "uncommon": uncommon,
             }
@@ -457,6 +491,32 @@ def build_item_companion_view(
         "historical_vs_target_usd": hist_vs_target,
     }
 
+    msrp_bm = next(
+        (b for b in item.benchmarks if b.source == "msrp_induction" and b.url and not is_non_retail_source_url(b.url)),
+        None,
+    )
+    baseline_sources: List[str] = []
+    if item.watch_mode == "in_stock":
+        if item.watch_url:
+            baseline_sources.append(f"Detected from monitored URL ({_domain_of(item.watch_url) or item.watch_url}).")
+    else:
+        if msrp_bm:
+            baseline_sources.append(
+                f"Primary MSRP reference: ${msrp_bm.price_usd:,.2f} on {_domain_of(msrp_bm.url) or 'retailer page'}."
+            )
+        if bench_by_domain:
+            dom_list = ", ".join(
+                f"{info['name']} (${info['price_usd']:,.2f})"
+                for info in list(bench_by_domain.values())[:4]
+            )
+            baseline_sources.append(f"Seeded retail benchmarks: {dom_list}.")
+        elif retail_by_domain:
+            dom_list = ", ".join(
+                f"{info['name']} (${info['price_usd']:,.2f})"
+                for info in list(retail_by_domain.values())[:4]
+            )
+            baseline_sources.append(f"Observed live retail pages: {dom_list}.")
+
     return {
         "id": item.id,
         "user_id": item.user_id,
@@ -475,6 +535,7 @@ def build_item_companion_view(
         "negative_keywords": item.negative_keywords or [],
         "bundle_components": item.bundle_components or [],
         "retail_baseline_usd": item.retail_baseline_usd,
+        "retail_baseline_provenance": baseline_sources,
         "new_deal_target_usd": item.new_deal_target_usd,
         "used_deal_target_usd": item.used_deal_target_usd,
         "deal_likelihood": item.deal_likelihood,
