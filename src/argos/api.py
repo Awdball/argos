@@ -88,6 +88,7 @@ from argos.scheduler import (
 )
 from argos.notifier import build_alert_dispatcher, resolve_pushover_token, send_pushover_message, send_telegram_text
 from argos.telegram_bot import ArgosTelegramBot
+from argos.validator import run_full_validation
 from argos.wishlist_edge import (
     delete_public_wishlist_snapshot,
     fetch_edge_claims,
@@ -2251,5 +2252,11 @@ def create_app(
             "alerts_sent": int(alerts_sent),
             "open_provider_gaps": int(gaps_open),
         }
+
+    @app.post("/api/admin/validate")
+    def post_admin_validate(request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+        return run_full_validation(cfg, include_live_audit=True)
 
     return app

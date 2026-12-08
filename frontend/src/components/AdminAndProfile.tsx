@@ -455,6 +455,13 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
   const [cfProtectedEmails, setCfProtectedEmails] = useState<string[]>([]);
   const [cfAddEmail, setCfAddEmail] = useState("");
   const [resetUrlResult, setResetUrlResult] = useState("");
+  const [validating, setValidating] = useState(false);
+  const [valReport, setValReport] = useState<{
+    ok: boolean;
+    summary: { total: number; passed: number; failed: number };
+    synthetic_checks: Array<{ name: string; passed: boolean; detail: string; duration_ms: number }>;
+    live_audit_checks: Array<{ name: string; passed: boolean; detail: string; duration_ms: number }>;
+  } | null>(null);
 
   async function loadInvites() {
     try {
@@ -593,6 +600,25 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
       notify(`Created 15-minute reset link for ${u.username}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to create reset link");
+    }
+  }
+
+  async function runValidationSuite() {
+    setValidating(true);
+    try {
+      const report = await apiJson<NonNullable<typeof valReport>>("/api/admin/validate", {
+        method: "POST",
+      });
+      setValReport(report);
+      notify(
+        report.ok
+          ? `Validation passed: ${report.summary.passed}/${report.summary.total} checks OK.`
+          : `Validation found ${report.summary.failed} issue(s) across ${report.summary.total} checks.`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not run validation suite");
+    } finally {
+      setValidating(false);
     }
   }
 
@@ -880,6 +906,58 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                 ))}
               </tbody>
             </table>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="panel">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+          <h2 style={{ margin: 0, fontSize: "1.05rem" }}>System Functional Validator</h2>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={validating}
+            onClick={() => void runValidationSuite()}
+          >
+            {validating ? "Running E2E Suite..." : "Run Functional Audit"}
+          </button>
+        </div>
+        <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
+          Runs isolated end-to-end checks (stock restock transitions, user target price override, wishlist retailer link hygiene, API &amp; feedback) plus a live database integrity audit.
+        </p>
+        {valReport ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+            <div className="badge-row" style={{ marginTop: 0 }}>
+              <span className={`badge ${valReport.ok ? "badge-teal" : "badge-accent"}`}>
+                {valReport.summary.passed}/{valReport.summary.total} checks passed
+              </span>
+            </div>
+            <div className="table-wrapper" tabIndex={0} role="region" aria-label="Validation results">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Check</th>
+                    <th>Status</th>
+                    <th>Time</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...valReport.synthetic_checks, ...valReport.live_audit_checks].map((c) => (
+                    <tr key={c.name}>
+                      <td data-label="Check" className="mono">{c.name}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${c.passed ? "badge-teal" : "badge-accent"}`}>
+                          {c.passed ? "PASS" : "FAIL"}
+                        </span>
+                      </td>
+                      <td data-label="Time" className="num">{c.duration_ms}ms</td>
+                      <td data-label="Detail">{c.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         ) : null}
       </div>

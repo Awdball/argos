@@ -8,17 +8,15 @@ interface TargetPriceReasoningProps {
 
 export function TargetPriceReasoning({ item }: TargetPriceReasoningProps) {
   const tipId = useId();
-  const displayTarget =
-    item.watch_mode === "in_stock"
-      ? item.new_deal_target_usd
-      : item.used_deal_target_usd ?? item.new_deal_target_usd;
+  const isStockWatch = item.watch_mode === "in_stock";
+  const displayTarget = isStockWatch
+    ? null
+    : item.used_deal_target_usd ?? item.new_deal_target_usd;
 
   const lines: string[] = [];
-  if (item.watch_mode === "in_stock") {
+  if (isStockWatch) {
     lines.push(
-      item.new_deal_target_usd
-        ? `Restock alert capped at ${formatMoney(item.new_deal_target_usd)} max.`
-        : "Alerts on any back-in-stock transition (no max price cap set)."
+      "In-Stock Monitor watches availability only and alerts whenever the product changes from out-of-stock to an orderable state, regardless of price."
     );
   } else {
     if (item.new_deal_target_usd && item.retail_baseline_usd) {
@@ -57,7 +55,11 @@ export function TargetPriceReasoning({ item }: TargetPriceReasoningProps) {
       <button
         type="button"
         className="target-trigger price-cell-val"
-        aria-label={`Target price ${formatMoney(displayTarget)} — show reasoning`}
+        aria-label={
+          isStockWatch
+            ? "Alerts on any restock — show reasoning"
+            : `Target price ${formatMoney(displayTarget)} — show reasoning`
+        }
         aria-expanded="false"
         {...({
           interestfor: tipId,
@@ -65,7 +67,7 @@ export function TargetPriceReasoning({ item }: TargetPriceReasoningProps) {
           popovertargetaction: "show",
         } as Record<string, string>)}
       >
-        <span>{formatMoney(displayTarget)}</span>
+        <span>{isStockWatch ? "Any (Restock)" : formatMoney(displayTarget)}</span>
         <span className="target-hint-icon" aria-hidden="true">?</span>
       </button>
       <div

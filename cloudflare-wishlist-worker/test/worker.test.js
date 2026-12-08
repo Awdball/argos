@@ -60,6 +60,10 @@ test("PUT snapshot, render public page with safe escaping, and handle anonymous 
             current_price_usd: 169.99,
             retailer_name: "Summit Racing",
             buy_url: "https://www.summitracing.com/parts/aei-13304",
+            retailer_options: [
+              { name: "Summit Racing", domain: "summitracing.com", url: "https://www.summitracing.com/parts/aei-13304", price_usd: 169.99 },
+              { name: "Speedway Motors", domain: "speedwaymotors.com", url: "https://www.speedwaymotors.com/aei-13304", price_usd: 179.99 },
+            ],
             image_url: "javascript:alert(1)",
             claimed: false,
           },
@@ -79,6 +83,8 @@ test("PUT snapshot, render public page with safe escaping, and handle anonymous 
   const html = await getRes.text();
   assert.match(html, /Aeromotive Regulator/);
   assert.match(html, /\$169\.99/);
+  assert.match(html, /Pick retailer \(2\)/);
+  assert.match(html, /Speedway Motors/);
   assert.doesNotMatch(html, /<script>alert/);
   assert.doesNotMatch(html, /javascript:alert/);
 

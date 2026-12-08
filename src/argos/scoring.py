@@ -147,22 +147,13 @@ def evaluate_listing(
             return EvaluationResult(False, landed, 0.0, "outside_radius")
 
     if getattr(item, "watch_mode", "deal") == "in_stock":
-        max_cap = item.new_deal_target_usd
-        if max_cap is not None and max_cap > 0 and landed > 0 and landed > max_cap:
-            return EvaluationResult(
-                False,
-                landed,
-                40.0,
-                f"in_stock_above_max:${landed:.2f}>${max_cap:.2f}",
-                effective_target_usd=max_cap,
-            )
         reason_str = f"IN STOCK at ${landed:.2f}" if landed > 0 else "IN STOCK"
         return EvaluationResult(
             True,
             landed,
             95.0,
             reason_str,
-            effective_target_usd=max_cap,
+            effective_target_usd=None,
         )
 
     is_retail = raw.market_type == "retail" or raw.condition == "new"

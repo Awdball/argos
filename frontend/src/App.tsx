@@ -229,7 +229,7 @@ export function App() {
           custom_name: isStock && quickStockName.trim() ? quickStockName.trim() : undefined,
           watch_mode: isStock ? "in_stock" : "deal",
           watch_url: isStock ? raw : "",
-          max_price_usd: quickMaxPrice ? Number(quickMaxPrice) : undefined,
+          max_price_usd: !isStock && quickMaxPrice ? Number(quickMaxPrice) : undefined,
           is_hot: quickHot,
           auto_activate: true,
           async_research: true,
@@ -601,12 +601,12 @@ export function App() {
                       {...({ popover: "hint" } as Record<string, string>)}
                       className="action-tip"
                     >
-                      Monitor one exact product web page for out-of-stock to in-stock restock alerts every 15m (or 5m if Hot).
+                      Monitor one exact product web page and alert whenever availability changes from out-of-stock to orderable (every 15m, or 5m if Hot), regardless of price.
                     </div>
                   </fieldset>
                   <span id="qa-mode-help" className="quick-add-help">
                     {quickMode === "in_stock"
-                      ? "Paste the exact product web page URL to watch for restock alerts."
+                      ? "Paste the exact product web page URL to alert whenever stock transitions from out-of-stock to orderable (price ignored)."
                       : "Describe the product & model number — or switch to In-Stock Monitor (or paste a URL) to track restocks."}
                   </span>
                 </div>
@@ -676,21 +676,42 @@ export function App() {
                         onChange={(e) => setQuickStockName(e.target.value)}
                       />
                     </div>
-                  ) : null}
-                  <div className="inline-field">
-                    <label htmlFor="qa-max">
-                      {quickMode === "in_stock" ? "Max Price Cap ($)" : "Target Price ($)"}
-                    </label>
-                    <input
-                      id="qa-max"
-                      type="number"
-                      step="0.01"
-                      placeholder={quickMode === "in_stock" ? "Any price" : "Auto"}
-                      style={{ width: "96px" }}
-                      value={quickMaxPrice}
-                      onChange={(e) => setQuickMaxPrice(e.target.value)}
-                    />
-                  </div>
+                  ) : (
+                    <div className="inline-field">
+                      <label htmlFor="qa-max">Target Price ($)</label>
+                      <button
+                        type="button"
+                        className="target-hint-icon mode-hint-btn"
+                        aria-label="How Target Price works"
+                        aria-expanded="false"
+                        {...({
+                          interestfor: "tip-deal-target",
+                          popovertarget: "tip-deal-target",
+                          popovertargetaction: "show",
+                        } as Record<string, string>)}
+                      >
+                        ?
+                      </button>
+                      <div
+                        id="tip-deal-target"
+                        role="tooltip"
+                        {...({ popover: "hint" } as Record<string, string>)}
+                        className="action-tip"
+                      >
+                        Optional — leave blank for Auto. Argos validates the exact model, samples live retail prices (filtering out accessories and 404s), checks sold comps &amp; local listings, and sets New/Used deal targets dynamically. Enter your own dollar cap here to override AI research and enforce your exact target.
+                      </div>
+                      <input
+                        id="qa-max"
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        placeholder="Auto"
+                        style={{ width: "96px" }}
+                        value={quickMaxPrice}
+                        onChange={(e) => setQuickMaxPrice(e.target.value)}
+                      />
+                    </div>
+                  )}
                   <label className="checkbox-row">
                     <input type="checkbox" checked={quickHot} onChange={(e) => setQuickHot(e.target.checked)} />
                     Hot priority

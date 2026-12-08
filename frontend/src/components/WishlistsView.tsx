@@ -143,7 +143,10 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                   {group.items.map((item) => {
                     const isClaimed = Boolean(item.claim?.is_claimed);
                     const claimedByMe = Boolean(item.claim?.claimed_by_me);
-                    const bestUrl = safeHref(item.best_retail?.url || item.watch_url);
+                    const safeRetailRows = (item.retailer_matrix || []).filter((r) => Boolean(safeHref(r.url)));
+                    const primaryHref = safeHref(item.best_retail?.url || safeRetailRows[0]?.url || item.watch_url);
+                    const primaryName = item.best_retail?.name || safeRetailRows[0]?.name || "Retailer";
+                    const primaryPrice = item.best_retail?.price_usd ?? safeRetailRows[0]?.price_usd;
                     return (
                       <article key={item.id} className="watch-card">
                         <div className="watch-card-top">
@@ -198,18 +201,42 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                             <p style={{ margin: 0 }}>{item.wishlist_notes}</p>
                           ) : null}
 
-                          {item.best_retail ? (
+                          {primaryHref ? (
                             <div className="deal-preview">
                               <div className="deal-preview-head">
-                                <span>Best retailer: {item.best_retail.name}</span>
+                                <span>Best retailer: {primaryName}</span>
                                 <strong className="num">
-                                  {formatMoney(item.best_retail.price_usd)}
+                                  {primaryPrice !== null && primaryPrice !== undefined
+                                    ? formatMoney(primaryPrice)
+                                    : "Store"}
                                 </strong>
                               </div>
-                              {bestUrl ? (
-                                <a href={bestUrl} target="_blank" rel="noreferrer noopener">
-                                  View listing &rarr;
-                                </a>
+                              <a href={primaryHref} target="_blank" rel="noreferrer noopener">
+                                Open at {primaryName} &rarr;
+                              </a>
+                              {safeRetailRows.length > 1 ? (
+                                <details className="alt-retailers">
+                                  <summary>Choose retailer ({safeRetailRows.length})</summary>
+                                  <ul className="alt-list">
+                                    {safeRetailRows.slice(0, 6).map((row) => {
+                                      const rUrl = safeHref(row.url);
+                                      if (!rUrl) return null;
+                                      return (
+                                        <li key={row.domain}>
+                                          <a href={rUrl} target="_blank" rel="noreferrer noopener">
+                                            <span>{row.name}</span>
+                                            <span className="num">
+                                              {row.price_usd !== null && row.price_usd !== undefined
+                                                ? formatMoney(row.price_usd)
+                                                : row.status_label || "Store"}{" "}
+                                              &rarr;
+                                            </span>
+                                          </a>
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                </details>
                               ) : null}
                             </div>
                           ) : null}

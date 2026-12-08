@@ -132,6 +132,16 @@ function renderHtml(title, bodyHtml, status = 200) {
     .btn:hover { background: #30363d; }
     .btn-claim { background: #238636; border-color: #2ea043; color: #fff; }
     .btn-claim:hover { background: #2ea043; }
+    .alt-retailers { margin-top: .55rem; font-size: .82rem; color: #8b949e; }
+    .alt-retailers summary { cursor: pointer; color: #58a6ff; font-weight: 600; list-style-position: inside; }
+    .alt-retailers summary:hover { text-decoration: underline; }
+    .alt-list { list-style: none; padding: .45rem 0 0; margin: 0; display: flex; flex-direction: column; gap: .35rem; }
+    .alt-list a {
+      display: flex; justify-content: space-between; align-items: center; gap: .5rem;
+      padding: .35rem .55rem; border-radius: 6px; border: 1px solid #30363d;
+      background: #0d1117; color: #c9d1d9; text-decoration: none;
+    }
+    .alt-list a:hover { border-color: #58a6ff; color: #f0f6fc; }
     .empty { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 1.5rem; color: #8b949e; }
   </style>
 </head>
@@ -352,9 +362,40 @@ export async function handleRequest(request, env) {
               );
 
               const imgHref = safeUrl(item.image_url);
-              const buyHref = safeUrl(item.buy_url);
-              const retailPrice = item.current_price_usd ?? item.retail_baseline_usd;
-              const retailerLabel = item.retailer_name ? `Open at ${item.retailer_name}` : "View product";
+              const rawOpts = Array.isArray(item.retailer_options) ? item.retailer_options : [];
+              const safeOpts = rawOpts
+                .map((opt) => ({
+                  name: String(opt?.name || opt?.domain || "Retailer"),
+                  url: safeUrl(opt?.url),
+                  price: opt?.price_usd ?? null,
+                }))
+                .filter((opt) => Boolean(opt.url));
+              const fallbackBuy = safeUrl(item.buy_url);
+              if (!safeOpts.length && fallbackBuy) {
+                safeOpts.push({
+                  name: item.retailer_name || "Retailer",
+                  url: fallbackBuy,
+                  price: item.current_price_usd ?? null,
+                });
+              }
+              const primaryOpt = safeOpts[0] || null;
+              const buyHref = primaryOpt ? primaryOpt.url : "";
+              const retailPrice = (primaryOpt && primaryOpt.price != null ? primaryOpt.price : item.current_price_usd) ?? item.retail_baseline_usd;
+              const retailerLabel = primaryOpt ? `Open at ${primaryOpt.name}` : "View product";
+              const otherOpts = safeOpts.length > 1 ? safeOpts : [];
+              const pickerHtml = otherOpts.length
+                ? `<details class="alt-retailers">
+                    <summary>Pick retailer (${otherOpts.length})</summary>
+                    <ul class="alt-list">
+                      ${otherOpts
+                        .map(
+                          (opt) =>
+                            `<li><a href="${escapeHtml(opt.url)}" target="_blank" rel="noopener noreferrer"><span>${escapeHtml(opt.name)}</span><span>${opt.price != null ? escapeHtml(fmtUsd(opt.price)) : "Store"} &rarr;</span></a></li>`
+                        )
+                        .join("")}
+                    </ul>
+                  </details>`
+                : "";
 
               let claimCtrl = "";
               if (snap.allow_claim) {
@@ -400,6 +441,7 @@ export async function handleRequest(request, env) {
                     ${buyHref ? `<a class="btn" href="${escapeHtml(buyHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(retailerLabel)} &rarr;</a>` : "<span></span>"}
                     ${claimCtrl}
                   </div>
+                  ${pickerHtml}
                 </div>
               </article>`;
             })

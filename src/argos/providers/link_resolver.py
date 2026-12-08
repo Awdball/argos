@@ -80,6 +80,50 @@ AFFILIATE_REDIRECT_DOMAINS = frozenset(
 
 ALL_INTERMEDIARY_DOMAINS = PRICE_TRACKER_AND_AGGREGATOR_DOMAINS | AFFILIATE_REDIRECT_DOMAINS
 
+NON_RETAIL_DISCUSSION_DOMAINS = frozenset(
+    {
+        "reddit.com",
+        "redd.it",
+        "quora.com",
+        "stackexchange.com",
+        "stackoverflow.com",
+        "youtube.com",
+        "youtu.be",
+        "facebook.com",
+        "instagram.com",
+        "tiktok.com",
+        "x.com",
+        "twitter.com",
+        "threads.net",
+        "pinterest.com",
+        "wikipedia.org",
+        "medium.com",
+        "substack.com",
+        "craigslist.org",
+        "ebay.com",
+        "offerup.com",
+        "mercari.com",
+        "poshmark.com",
+        "nextdoor.com",
+        "ar15.com",
+        "snipershide.com",
+        "garagejournal.com",
+        "mustang6g.com",
+        "vintage-mustang.com",
+        "corral.net",
+        "stangnet.com",
+        "google.com",
+        "bing.com",
+        "duckduckgo.com",
+        "yahoo.com",
+    }
+)
+
+_DISCUSSION_PATH_RE = re.compile(
+    r"/(?:r/[^/]+/comments|comments|forum|forums|threads?|topic|topics|wiki)/",
+    re.I,
+)
+
 # HTTP status codes indicating a dead origin, broken proxy, or removed page.
 # Note: 403/503 are intentionally excluded for known retail destinations because
 # major retailers (Amazon, Home Depot, AutoZone) frequently serve bot challenges
@@ -168,6 +212,29 @@ def is_intermediary_domain(domain_or_url: str) -> bool:
     if not dom:
         return False
     return any(dom == d or dom.endswith(f".{d}") for d in ALL_INTERMEDIARY_DOMAINS)
+
+
+def is_non_retail_source_url(domain_or_url: str) -> bool:
+    """True when URL/domain is a forum, social/discussion thread, secondhand site, or aggregator (not a direct retailer)."""
+    if is_intermediary_domain(domain_or_url):
+        return True
+    raw = (domain_or_url or "").strip()
+    if "://" in raw:
+        parsed = urlparse(raw)
+        dom = domain_of(raw)
+        path = (parsed.path or "").lower()
+    else:
+        dom = raw.lower().removeprefix("www.")
+        path = ""
+    if not dom:
+        return False
+    if dom.startswith(("forum.", "forums.", "community.", "boards.")):
+        return True
+    if any(dom == d or dom.endswith(f".{d}") for d in NON_RETAIL_DISCUSSION_DOMAINS):
+        return True
+    if path and _DISCUSSION_PATH_RE.search(path):
+        return True
+    return False
 
 
 def clean_retailer_url(url: str) -> str:

@@ -17,12 +17,26 @@ from argos.companion import (
 from argos.config import Settings
 from argos.db import get_session
 from argos.models import User, WatchItem, utcnow
+from argos.providers.link_resolver import domain_of, is_non_retail_source_url
 
 logger = logging.getLogger(__name__)
 
 
-def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
-    """Extract only matched, non-rejected retail buy links (never local/junk listings)."""
+def _friendly_retailer_name(url: str, raw_name: str, tr_map: Dict[str, str]) -> str:
+    dom = domain_of(url)
+    if dom and dom in tr_map:
+        return tr_map[dom]
+    clean = (raw_name or "").strip()
+    if clean and clean.lower() not in ("msrp_induction", "web", "universal_retail", "bestbuy_browser", "costco_browser") and not clean.lower().startswith("www."):
+        return clean
+    if dom:
+        stem = dom.split(".")[0]
+        return stem.capitalize() if stem else dom
+    return clean or "Retailer"
+
+
+def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str, Any]]:
+    """Extract ordered, deduplicated reliable retail buy links (never forums, discussion threads, or junk)."""
     now_dt = utcnow()
     listings = list(item.listings or [])
     expired_urls = {
@@ -30,6 +44,16 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
         for lst in listings
         if lst.state == "quiesced_expired" and (lst.url or "").strip()
     }
+    tr_name_map: Dict[str, str] = {}
+    for tr in item.trusted_retailers or []:
+        if isinstance(tr, dict):
+            dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+            if dom and tr.get("name") and not is_non_retail_source_url(dom):
+                tr_name_map[dom] = str(tr["name"]).strip()
+
+    by_domain: Dict[str, Dict[str, Any]] = {}
+
+    # 1. Live matched retail listings (highest priority, real prices)
     retail_listings = [
         lst
         for lst in listings
@@ -40,16 +64,22 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
         and not _is_listing_suppressed(lst, now_dt)
         and not (lst.deal_reason or "").startswith(_HARD_REJECT_PREFIXES)
         and (lst.url or "").startswith(("https://", "http://"))
+        and not is_non_retail_source_url(lst.url or "")
         and lst.landed_cost_usd > 0
     ]
-    if retail_listings:
-        best = min(retail_listings, key=lambda l: l.landed_cost_usd)
-        return {
-            "price_usd": round(float(best.landed_cost_usd), 2),
-            "retailer_name": best.location_text or best.provider,
-            "buy_url": best.url,
+    for lst in sorted(retail_listings, key=lambda l: l.landed_cost_usd):
+        dom = domain_of(lst.url) or lst.provider
+        if not dom or dom in by_domain or is_non_retail_source_url(dom):
+            continue
+        by_domain[dom] = {
+            "domain": dom,
+            "name": _friendly_retailer_name(lst.url, lst.location_text or lst.provider, tr_name_map),
+            "price_usd": round(float(lst.landed_cost_usd), 2),
+            "url": lst.url,
+            "kind": "listing",
         }
 
+    # 2. Verified retail benchmarks (e.g. MSRP product page or retail hit — never forums/threads)
     retail_bms = [
         b
         for b in (item.benchmarks or [])
@@ -57,22 +87,76 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
         and _is_valid_benchmark_price(b.price_usd, item.retail_baseline_usd)
         and (b.url or "").strip() not in expired_urls
         and (b.url or "").startswith(("https://", "http://"))
+        and not is_non_retail_source_url(b.url or "")
     ]
-    if retail_bms:
-        best_bm = min(retail_bms, key=lambda b: b.price_usd)
-        return {
-            "price_usd": round(float(best_bm.price_usd), 2),
-            "retailer_name": best_bm.source,
-            "buy_url": best_bm.url,
+    for bm in sorted(retail_bms, key=lambda b: b.price_usd):
+        dom = domain_of(bm.url)
+        if not dom or dom in by_domain or is_non_retail_source_url(dom):
+            continue
+        by_domain[dom] = {
+            "domain": dom,
+            "name": _friendly_retailer_name(bm.url, bm.source, tr_name_map),
+            "price_usd": round(float(bm.price_usd), 2),
+            "url": bm.url,
+            "kind": "benchmark",
         }
 
-    if (getattr(item, "watch_url", "") or "").startswith(("https://", "http://")):
-        return {
-            "price_usd": round(float(item.new_deal_target_usd), 2) if item.new_deal_target_usd else None,
-            "retailer_name": "",
-            "buy_url": item.watch_url,
+    # 3. Direct watch_url if set and retail-safe
+    watch_url = (getattr(item, "watch_url", "") or "").strip()
+    if watch_url.startswith(("https://", "http://")) and not is_non_retail_source_url(watch_url):
+        dom = domain_of(watch_url)
+        if dom and dom not in by_domain:
+            by_domain[dom] = {
+                "domain": dom,
+                "name": _friendly_retailer_name(watch_url, "", tr_name_map),
+                "price_usd": round(float(item.retail_baseline_usd), 2) if item.retail_baseline_usd else None,
+                "url": watch_url,
+                "kind": "watch_url",
+            }
+
+    # 4. Vetted trusted retailers from Stage 4 induction (direct product URL or trusted storefront)
+    for tr in item.trusted_retailers or []:
+        if not isinstance(tr, dict):
+            continue
+        dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+        if not dom or dom in by_domain or is_non_retail_source_url(dom):
+            continue
+        tr_url = str(tr.get("url") or "").strip()
+        if tr_url.startswith(("https://", "http://")) and not is_non_retail_source_url(tr_url):
+            link = tr_url
+        else:
+            link = f"https://{dom}"
+        by_domain[dom] = {
+            "domain": dom,
+            "name": str(tr.get("name") or "").strip() or _friendly_retailer_name(link, dom, tr_name_map),
+            "price_usd": None,
+            "url": link,
+            "kind": "trusted_retailer",
         }
-    return None
+
+    options = list(by_domain.values())
+    kind_rank = {"listing": 0, "benchmark": 1, "watch_url": 2, "trusted_retailer": 3}
+    options.sort(
+        key=lambda o: (
+            kind_rank.get(str(o.get("kind")), 9),
+            0 if o.get("price_usd") is not None else 1,
+            o["price_usd"] if o.get("price_usd") is not None else 1e9,
+        )
+    )
+    return options[:limit]
+
+
+def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
+    """Extract top matched retail buy link (preserving backwards-compatible dict shape)."""
+    options = _retail_options_for_public(item)
+    if not options:
+        return None
+    top = options[0]
+    return {
+        "price_usd": top["price_usd"],
+        "retailer_name": top["name"],
+        "buy_url": top["url"],
+    }
 
 
 def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, Any]:
@@ -95,7 +179,8 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
     rows = session.scalars(stmt).all()
     items_out: List[Dict[str, Any]] = []
     for item in rows:
-        retail = _best_retail_for_public(item)
+        options = _retail_options_for_public(item)
+        top = options[0] if options else None
         img_url = (item.image_url or "").strip()
         if not img_url.startswith("https://"):
             img_url = ""
@@ -107,9 +192,10 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
                 "wishlist_notes": item.wishlist_notes or "",
                 "retail_baseline_usd": item.retail_baseline_usd,
                 "target_price_usd": item.new_deal_target_usd,
-                "current_price_usd": retail["price_usd"] if retail else None,
-                "retailer_name": retail["retailer_name"] if retail else "",
-                "buy_url": retail["buy_url"] if retail else "",
+                "current_price_usd": top["price_usd"] if top else None,
+                "retailer_name": top["name"] if top else "",
+                "buy_url": top["url"] if top else "",
+                "retailer_options": options,
                 "image_url": img_url,
                 "claimed": bool(item.claim is not None),
             }

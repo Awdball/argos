@@ -190,20 +190,20 @@ async def test_stock_watch_lifecycle_oos_to_instock_to_oos_to_realert(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_stock_watch_optional_max_price_cap(tmp_path, monkeypatch):
-    db_url = f"sqlite:///{tmp_path / 'stock_cap.db'}"
+async def test_stock_watch_alerts_on_restock_regardless_of_price(tmp_path, monkeypatch):
+    db_url = f"sqlite:///{tmp_path / 'stock_any_price.db'}"
     init_db(db_url)
     settings = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
 
-    price_box = {"val": 1299.99}
+    stock_box = {"in_stock": False, "price": 1899.99}
 
     async def fake_fetch(url: str, cfg: Settings):
         return (
             StockPageStatus(
-                in_stock=True,
-                reason="BigCommerce BCData instock=true",
+                in_stock=stock_box["in_stock"],
+                reason="BigCommerce BCData",
                 title="Rifle",
-                price_usd=price_box["val"],
+                price_usd=stock_box["price"],
                 image_url="",
             ),
             None,
@@ -226,7 +226,9 @@ async def test_stock_watch_optional_max_price_cap(tmp_path, monkeypatch):
         },
     )
     assert resp.status_code == 200
-    item_id = resp.json()["id"]
+    data = resp.json()
+    assert data["new_deal_target_usd"] is None
+    item_id = data["id"]
 
     alerts = []
 
@@ -234,11 +236,12 @@ async def test_stock_watch_optional_max_price_cap(tmp_path, monkeypatch):
         alerts.append(reason)
         return 1
 
-    # Too expensive even though in stock
+    # Out of stock -> no alert
     r1 = await run_item_scan_now(item_id, settings=settings, alert_cb=fake_alert_cb)
     assert r1["new_alerts"] == 0
 
-    # Price drops under cap while in stock
-    price_box["val"] = 1050.00
+    # Comes back in stock at higher price ($1,899.99) -> alerts immediately!
+    stock_box["in_stock"] = True
     r2 = await run_item_scan_now(item_id, settings=settings, alert_cb=fake_alert_cb)
     assert r2["new_alerts"] == 1
+    assert alerts == ["back_in_stock"]

@@ -935,6 +935,45 @@ table.data-table td {
   display: none;
 }
 
+/* Wishlist Multi-Retailer Disclosure Picker */
+.alt-retailers {
+  margin-top: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.alt-retailers summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.alt-list {
+  list-style: none;
+  padding: 0.35rem 0 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.alt-list a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.alt-list a:hover {
+  border-color: var(--accent);
+}
+
 /* Interest-triggered Target Price Reasoning Tooltips */
 .target-wrap {
   display: inline-flex;

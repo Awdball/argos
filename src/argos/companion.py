@@ -23,6 +23,7 @@ from argos.models import (
     WishlistClaim,
     utcnow,
 )
+from argos.providers.link_resolver import is_non_retail_source_url
 from argos.providers.registry import get_provider, list_providers
 from argos.scheduler import effective_interval_minutes
 
@@ -91,19 +92,37 @@ def build_item_companion_view(
 
     now_dt = utcnow()
 
-    # 1. Retail listings & benchmarks by domain
+    # 1. Retail listings & benchmarks by domain (excluding forum/discussion/non-retail URLs)
+    tr_name_by_domain: Dict[str, str] = {}
+    tr_url_by_domain: Dict[str, str] = {}
+    for tr in item.trusted_retailers or []:
+        if not isinstance(tr, dict):
+            continue
+        td = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
+        if not td or is_non_retail_source_url(td):
+            continue
+        if tr.get("name"):
+            tr_name_by_domain[td] = str(tr["name"]).strip()
+        tu = str(tr.get("url") or "").strip()
+        if tu.startswith(("https://", "http://")) and not is_non_retail_source_url(tu):
+            tr_url_by_domain[td] = tu
+
     retail_by_domain: Dict[str, Dict[str, Any]] = {}
     for lst in item.listings:
         if lst.provider not in _RETAIL_PROVIDERS and lst.condition != "new":
             continue
         if _is_listing_suppressed(lst, now_dt) or lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
             continue
+        if is_non_retail_source_url(lst.url or ""):
+            continue
         dom = _domain_of(lst.url) or lst.provider
+        if is_non_retail_source_url(dom):
+            continue
         cur = retail_by_domain.get(dom)
         if cur is None or lst.landed_cost_usd < cur["price_usd"]:
             retail_by_domain[dom] = {
                 "domain": dom,
-                "name": lst.location_text or dom,
+                "name": tr_name_by_domain.get(dom) or lst.location_text or dom,
                 "price_usd": lst.landed_cost_usd,
                 "url": lst.url,
                 "title": lst.title,
@@ -125,12 +144,21 @@ def build_item_companion_view(
             continue
         if (b.url or "").strip() in expired_urls:
             continue
+        if is_non_retail_source_url(b.url or b.source or ""):
+            continue
         dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
+        if not dom or is_non_retail_source_url(dom):
+            continue
+        raw_src = (b.source or "").strip()
+        friendly_name = (
+            tr_name_by_domain.get(dom)
+            or (raw_src if raw_src and raw_src not in ("msrp_induction", "web") else dom)
+        )
         cur = bench_by_domain.get(dom)
         if cur is None or b.price_usd < cur["price_usd"]:
             bench_by_domain[dom] = {
                 "domain": dom,
-                "name": b.source,
+                "name": friendly_name,
                 "price_usd": b.price_usd,
                 "url": b.url,
                 "title": b.title,
@@ -148,7 +176,7 @@ def build_item_companion_view(
         uncommon: bool = False,
     ) -> None:
         clean_dom = dom.lower().lstrip("www.")
-        if not clean_dom or clean_dom in seen_domains:
+        if not clean_dom or clean_dom in seen_domains or is_non_retail_source_url(clean_dom):
             return
         seen_domains.add(clean_dom)
         live = retail_by_domain.get(clean_dom)
@@ -170,14 +198,14 @@ def build_item_companion_view(
             status = "blocked"
             status_label = "Anti-Bot Blocked"
             price = bench["price_usd"] if bench else None
-            url = bench["url"] if bench else f"https://{clean_dom}"
+            url = bench["url"] if bench else (tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}")
             title = gap.reason
             is_live = False
         elif gap:
             status = "unstructured"
             status_label = "Needs Custom Scraper"
             price = bench["price_usd"] if bench else None
-            url = bench["url"] if bench else f"https://{clean_dom}"
+            url = bench["url"] if bench else (tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}")
             title = gap.reason
             is_live = False
         elif bench:
@@ -195,7 +223,7 @@ def build_item_companion_view(
             status = "awaiting_scan"
             status_label = "Awaiting Scan"
             price = None
-            url = f"https://{clean_dom}"
+            url = tr_url_by_domain.get(clean_dom) or f"https://{clean_dom}"
             title = ""
             is_live = False
 
@@ -261,12 +289,20 @@ def build_item_companion_view(
             continue
         if (b.url or "").strip() in expired_urls:
             continue
+        if is_non_retail_source_url(b.url or b.source or ""):
+            continue
         dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
+        if not dom or is_non_retail_source_url(dom):
+            continue
+        raw_src = (b.source or "").strip()
+        friendly_name = tr_name_by_domain.get(dom) or (
+            raw_src if raw_src and raw_src not in ("msrp_induction", "web") else dom
+        )
         historical_candidates.append(
             {
                 "price_usd": b.price_usd,
                 "domain": dom,
-                "name": b.source or dom,
+                "name": friendly_name,
                 "url": b.url,
                 "title": b.title,
                 "observed_at": b.observed_at.isoformat() if b.observed_at else None,

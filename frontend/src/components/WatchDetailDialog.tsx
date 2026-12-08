@@ -347,27 +347,27 @@ export function WatchDetailDialog({
             <input id="wd-name" type="text" required value={name} onChange={(e) => setName(e.target.value)} />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.75rem" }}>
-            <div className="field">
-              <label htmlFor="wd-new">New Target ($)</label>
-              <input id="wd-new" type="number" step="0.01" value={newTarget} onChange={(e) => setNewTarget(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="wd-used">Used Target ($)</label>
-              <input id="wd-used" type="number" step="0.01" value={usedTarget} onChange={(e) => setUsedTarget(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="wd-rad">Local Radius (mi)</label>
-              <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
-            </div>
-          </div>
-
           {item.watch_mode === "in_stock" ? (
             <div className="field">
               <label htmlFor="wd-url">Product URL</label>
               <input id="wd-url" type="url" value={watchUrl} onChange={(e) => setWatchUrl(e.target.value)} />
             </div>
-          ) : null}
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.75rem" }}>
+              <div className="field">
+                <label htmlFor="wd-new">New Target ($)</label>
+                <input id="wd-new" type="number" step="0.01" value={newTarget} onChange={(e) => setNewTarget(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-used">Used Target ($)</label>
+                <input id="wd-used" type="number" step="0.01" value={usedTarget} onChange={(e) => setUsedTarget(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-rad">Local Radius (mi)</label>
+                <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
+              </div>
+            </div>
+          )}
 
           <label className="checkbox-row">
             <input

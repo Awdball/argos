@@ -177,3 +177,85 @@ async def test_stage3_drops_404_benchmark_urls(monkeypatch):
     )
     assert [h["url"] for h in retail_hits] == ["https://www.newegg.com/p/live-kit"]
     assert "618859" not in resolved_url
+
+
+@pytest.mark.asyncio
+async def test_deal_induction_honors_user_target_price_and_blocks_reddit_benchmarks(tmp_path, monkeypatch):
+    from argos.inductor import enqueue_item_research, process_queued_item_research
+    from argos.wishlist_edge import _retail_options_for_public
+
+    db_url = f"sqlite:///{tmp_path / 'user_target.db'}"
+    init_db(db_url)
+    settings = Settings(database_url=db_url, enable_telegram=False)
+
+    async def fake_search_web(q, s, max_results=6):
+        ql = q.lower()
+        if "best place to buy" in ql:
+            return [{"url": "https://www.reddit.com/r/arcteryx/comments/buy/", "title": "Where to buy", "snippet": "Try Arc'teryx or US Patriot Tactical"}]
+        if "site:uspatriottactical.com" in ql:
+            return [{"url": "https://uspatriottactical.com/atom-lt", "title": "US Patriot Atom", "snippet": "$295"}]
+        return [
+            {"url": "https://www.reddit.com/r/arcteryx/comments/1q842pz/", "title": "Prices? $300", "snippet": "$300"},
+            {"url": "https://arcteryx.com/us/en/shop/mens/atom-hoody-9556", "title": "Arc'teryx Atom Hoody - $300", "snippet": "$300"},
+        ]
+
+    async def fake_cl(*args, **kwargs):
+        return []
+
+    async def fake_cffi(url, timeout=6.0):
+        return (200, "<html><title>Arc'teryx Atom Hoody</title></html>")
+
+    captured_prompts = []
+
+    async def fake_chat(sys_p, user_p, s, timeout_seconds=90):
+        sp = sys_p.lower()
+        if "validate product names" in sp:
+            return {"canonical_name": "Arc'teryx Atom Hoody Gen 2.1", "brand": "Arc'teryx", "part_number": "9556", "confidence": "high"}
+        if "sector tag" in sp:
+            return {"sector": "outdoor_camping"}
+        if "deal-pricing analyst" in sp:
+            captured_prompts.append(user_p)
+            return {
+                "search_queries": ["Arc'teryx Atom Hoody"],
+                "required_tokens": ["arcteryx", "atom"],
+                "negative_keywords": ["vest"],
+                "bundle_components": [],
+                "retail_baseline_usd": 300.0,
+                "msrp_source_url": "https://www.reddit.com/r/arcteryx/comments/1q842pz/",
+                "new_deal_target_usd": 270.0,
+                "used_deal_target_usd": 250.0,
+                "deal_likelihood": "Moderate",
+                "induction_summary": "Arc'teryx jacket.",
+            }
+        if "community/forum" in sp:
+            return {
+                "trusted_retailers": [
+                    {"name": "Reddit", "domain": "reddit.com", "notes": "Discussion", "uncommon": False},
+                    {"name": "Arc'teryx", "domain": "arcteryx.com", "notes": "Official store", "uncommon": False},
+                    {"name": "US Patriot Tactical", "domain": "uspatriottactical.com", "notes": "Dealer", "uncommon": True},
+                ]
+            }
+        return None
+
+    monkeypatch.setattr("argos.inductor.search_web", fake_search_web)
+    monkeypatch.setattr("argos.inductor._probe_craigslist_sample", fake_cl)
+    monkeypatch.setattr("argos.inductor.fetch_html_curl_cffi", fake_cffi)
+    monkeypatch.setattr("argos.inductor.chat_json", fake_chat)
+
+    item_id = enqueue_item_research("Arc'teryx Atom Hoody", settings, max_price_usd=215.0, is_wishlisted=True)
+    await process_queued_item_research(item_id, settings, fetch_image=False)
+
+    assert any("215.00" in p for p in captured_prompts)
+    with get_session() as session:
+        it = session.get(WatchItem, item_id)
+        assert it is not None
+        assert it.new_deal_target_usd == 215.0
+        assert it.used_deal_target_usd is not None and it.used_deal_target_usd <= 215.0
+        assert "215" in it.induction_summary
+        bm_urls = [b.url for b in it.benchmarks]
+        assert all("reddit.com" not in (u or "").lower() for u in bm_urls)
+        assert all("reddit.com" not in str(tr.get("domain", "")).lower() for tr in (it.trusted_retailers or []))
+        opts = _retail_options_for_public(it)
+        assert len(opts) >= 2
+        assert all("reddit.com" not in o["url"].lower() for o in opts)
+        assert opts[0]["url"] == "https://arcteryx.com/us/en/shop/mens/atom-hoody-9556"

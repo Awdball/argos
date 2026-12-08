@@ -19,7 +19,7 @@ from argos.providers.browser_utils import fetch_html_curl_cffi
 from argos.providers.universal_retail import extract_product_metadata
 from argos.ollama_client import chat_json
 from argos.providers.craigslist import parse_craigslist_html
-from argos.providers.link_resolver import is_intermediary_domain
+from argos.providers.link_resolver import is_intermediary_domain, is_non_retail_source_url
 from argos.providers.registry import default_active_providers
 from argos.providers.stock_page import fetch_stock_page
 from argos.providers.web_search import search_web
@@ -47,7 +47,7 @@ def _merge_default_retailers(
         if not isinstance(tr, dict):
             continue
         dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
-        if not dom or dom in seen or is_intermediary_domain(dom):
+        if not dom or dom in seen or is_non_retail_source_url(dom):
             continue
         seen.add(dom)
         merged.append({**tr, "domain": dom})
@@ -181,10 +181,16 @@ def _fallback_research_plan(
     trusted = []
     seen_dom: set[str] = set()
     for h in retail_hits:
-        dom = urlparse(h.get("url", "")).netloc.lower().lstrip("www.")
-        if dom and dom not in seen_dom and not any(dom.endswith(c) for c in _COVERED_DOMAINS):
+        u = h.get("url", "")
+        dom = urlparse(u).netloc.lower().lstrip("www.")
+        if (
+            dom
+            and dom not in seen_dom
+            and not is_non_retail_source_url(u)
+            and not any(dom.endswith(c) for c in _COVERED_DOMAINS)
+        ):
             seen_dom.add(dom)
-            trusted.append({"name": dom, "domain": dom, "notes": "Found via retail search", "uncommon": False})
+            trusted.append({"name": dom, "domain": dom, "url": u, "notes": "Found via retail search", "uncommon": False})
         if len(trusted) >= 5:
             break
 
@@ -224,7 +230,7 @@ def _filter_msrp_outliers(
 
     for h in hits:
         url = h.get("url") or ""
-        if is_intermediary_domain(url):
+        if is_non_retail_source_url(url):
             continue
         blob = f"{h.get('title', '')} {h.get('snippet', '')}"
         blob_lower = blob.lower()
@@ -239,7 +245,7 @@ def _filter_msrp_outliers(
         # Relax part-number constraint if nothing matched strictly
         for h in hits:
             url = h.get("url") or ""
-            if is_intermediary_domain(url):
+            if is_non_retail_source_url(url):
                 continue
             blob = f"{h.get('title', '')} {h.get('snippet', '')}"
             for p in _extract_prices_from_text(blob):
@@ -380,7 +386,7 @@ async def _probe_retail_urls_for_prices(
     probed = 0
     for h in hits:
         url = h.get("url") or ""
-        if not url or is_intermediary_domain(url):
+        if not url or is_non_retail_source_url(url):
             continue
         dom = urlparse(url).netloc.lower().removeprefix("www.")
         if any(dom.endswith(c) for c in _COVERED_DOMAINS):
@@ -471,6 +477,7 @@ async def _stage3_research_msrp_and_targets(
     sector: str,
     raw_request: str,
     settings: Settings,
+    user_target_usd: Optional[float] = None,
 ) -> tuple[dict[str, Any], List[dict], List[dict], List[dict], str]:
     """Stage 3: Establish authoritative MSRP/street baseline and deal targets."""
     msrp_q = canonical_name
@@ -518,9 +525,16 @@ async def _stage3_research_msrp_and_targets(
         "Ignore outlier prices from gaskets, hardware kits, or accessories. "
         "Populate bundle_components ONLY if the user mentioned optional kit/bundle add-ons."
     )
+    user_target_note = (
+        f"User Explicit Max Target Override: ${user_target_usd:.2f} "
+        "(HONOR THIS USER TARGET for new_deal_target_usd, and calibrate used_deal_target_usd <= this cap.)\n"
+        if user_target_usd and user_target_usd > 0
+        else ""
+    )
     user_prompt = (
         f"Validated Product: {canonical_name} (Part#: {part_number or 'N/A'})\n"
         f"Sector: {sector} | Original Request: {raw_request}\n"
+        f"{user_target_note}"
         f"Filtered Retail Prices Observed: {filtered_prices}\n\n"
         f"MSRP / Retail Snippets:\n{retail_hits[:6]}\n\n"
         f"Used/Sold Snippets:\n{used_hits[:5]}\n\n"
@@ -543,8 +557,8 @@ async def _stage3_research_msrp_and_targets(
     plan["_filtered_prices"] = filtered_prices
     plan["_retail_image_urls"] = retail_img_urls
     resolved_msrp_url = str(plan.get("msrp_source_url") or msrp_source_url or "").strip()
-    if resolved_msrp_url in dead_urls:
-        resolved_msrp_url = live_url or ""
+    if resolved_msrp_url in dead_urls or is_non_retail_source_url(resolved_msrp_url):
+        resolved_msrp_url = live_url or (msrp_source_url if not is_non_retail_source_url(msrp_source_url) else "")
     return plan, retail_hits, used_hits, cl_samples, resolved_msrp_url
 
 
@@ -589,7 +603,7 @@ async def _stage4_discover_sector_retailers(
         if not isinstance(tr, dict):
             continue
         dom = str(tr.get("domain") or "").strip().lower().removeprefix("www.")
-        if not dom or dom in seen or is_intermediary_domain(dom):
+        if not dom or dom in seen or is_non_retail_source_url(dom):
             continue
         if any(dom.endswith(c) for c in _COVERED_DOMAINS):
             continue
@@ -599,7 +613,21 @@ async def _stage4_discover_sector_retailers(
             probe = await search_web(f"site:{dom} {probe_term}", settings, max_results=2)
             if not probe:
                 continue
-        verified.append({**tr, "domain": dom})
+        entry = {**tr, "domain": dom}
+        if not entry.get("url") and dom in {
+            urlparse(h.get("url", "")).netloc.lower().removeprefix("www.")
+            for h in retail_hits
+            if h.get("url")
+        }:
+            for h in retail_hits:
+                u = str(h.get("url") or "")
+                if (
+                    urlparse(u).netloc.lower().removeprefix("www.") == dom
+                    and not is_non_retail_source_url(u)
+                ):
+                    entry["url"] = u
+                    break
+        verified.append(entry)
         if len(verified) >= 8:
             break
 
@@ -679,23 +707,29 @@ async def induct_item(
             "negative_keywords": [],
             "bundle_components": [],
             "retail_baseline_usd": parsed.price_usd if parsed and parsed.price_usd else None,
-            "new_deal_target_usd": _to_float(max_price_usd),
+            "new_deal_target_usd": None,
             "used_deal_target_usd": None,
-            "deal_likelihood": f"Direct URL in-stock monitor ({dom or 'retailer'}) — initial state: {initial_stock_state}",
+            "deal_likelihood": f"Direct URL in-stock monitor ({dom or 'retailer'}) — alerts on restock regardless of price; initial state: {initial_stock_state}",
             "trusted_retailers": [{"name": dom, "domain": dom, "url": clean_watch_url}] if dom else [],
             "active_providers": ["stock_page"],
-            "induction_summary": f"Monitoring {clean_watch_url} for restock. Observed: {status_note}.",
+            "induction_summary": f"Monitoring {clean_watch_url} for availability transitions (out-of-stock to orderable). Observed: {status_note}.",
             "image_url": parsed.image_url if parsed and parsed.image_url else None,
             "_retail_image_urls": [parsed.image_url] if parsed and parsed.image_url else [],
         }
         msrp_source_url = clean_watch_url
     elif override_payload is None:
+        user_target = _to_float(max_price_usd)
         val_info, val_hits = await _stage1_validate_product(raw_request, eff_settings)
         canonical_name = val_info["canonical_name"]
         part_number = val_info["part_number"]
         sector = await _stage2_classify_sector(canonical_name, val_hits, eff_settings)
         plan, retail_hits, used_hits, cl_samples, msrp_source_url = await _stage3_research_msrp_and_targets(
-            canonical_name, part_number, sector, raw_request, eff_settings
+            canonical_name,
+            part_number,
+            sector,
+            raw_request,
+            eff_settings,
+            user_target_usd=user_target,
         )
         trusted_candidates, forum_hits = await _stage4_discover_sector_retailers(
             canonical_name, part_number, sector, retail_hits, eff_settings
@@ -703,6 +737,15 @@ async def induct_item(
         plan["name"] = canonical_name
         plan["category"] = sector
         plan["trusted_retailers"] = trusted_candidates
+        if user_target is not None and user_target > 0:
+            plan["new_deal_target_usd"] = user_target
+            cur_used = _to_float(plan.get("used_deal_target_usd"))
+            if cur_used is None or cur_used > user_target:
+                plan["used_deal_target_usd"] = round(user_target * 0.85, 2)
+            base_sum = str(plan.get("induction_summary") or "").strip()
+            override_note = f"Honoring your ${user_target:,.2f} target price preference."
+            if override_note not in base_sum:
+                plan["induction_summary"] = f"{override_note} {base_sum}".strip()
         if msrp_source_url and msrp_source_url not in str(plan.get("induction_summary") or ""):
             plan["induction_summary"] = (
                 f"{plan.get('induction_summary', '').strip()} (MSRP ref: {msrp_source_url})"
@@ -799,18 +842,21 @@ async def induct_item(
             session.add(item)
         session.flush()
 
-        # Store observed benchmarks from research + local Craigslist probe.
+        # Store observed benchmarks from research + local Craigslist probe (excluding forums/discussion URLs).
         for hit in retail_hits[:5]:
+            hit_url = str(hit.get("url") or "")
+            if is_non_retail_source_url(hit_url):
+                continue
             for p in _extract_prices_from_text(
                 f"{hit.get('title', '')} {hit.get('snippet', '')}"
             )[:1]:
                 session.add(
                     PriceBenchmark(
                         watch_item_id=item.id,
-                        source=urlparse(hit.get("url", "")).netloc or "web",
+                        source=urlparse(hit_url).netloc or "web",
                         market_type="new",
                         price_usd=p,
-                        url=hit.get("url", ""),
+                        url=hit_url,
                         title=hit.get("title", "")[:250],
                     )
                 )
@@ -827,7 +873,7 @@ async def induct_item(
                     )
                 )
 
-        if retail_baseline and msrp_source_url:
+        if retail_baseline and msrp_source_url and not is_non_retail_source_url(msrp_source_url):
             session.add(
                 PriceBenchmark(
                     watch_item_id=item.id,
@@ -965,7 +1011,7 @@ async def reinduct_item(
         if summary:
             item.induction_summary = summary
         item.updated_at = utcnow()
-        if retail_baseline and msrp_source_url:
+        if retail_baseline and msrp_source_url and not is_non_retail_source_url(msrp_source_url):
             session.add(
                 PriceBenchmark(
                     watch_item_id=item.id,
@@ -1024,7 +1070,7 @@ def enqueue_item_research(
         resolved_uid = owner.id if owner else user_id
         default_vis = owner.default_wishlist_visibility if owner else "private"
         vis = (wishlist_visibility or default_vis or "private").strip().lower()
-        target_usd = _to_float(max_price_usd)
+        target_usd = None if mode == "in_stock" else _to_float(max_price_usd)
         item = WatchItem(
             user_id=resolved_uid,
             name=provisional_name,
@@ -1044,7 +1090,11 @@ def enqueue_item_research(
             is_wishlisted=bool(is_wishlisted),
             wishlist_visibility=vis,
             wishlist_notes=(wishlist_notes or "").strip(),
-            induction_summary="Queued for background price & market research...",
+            induction_summary=(
+                f"Monitoring {clean_url} for back-in-stock availability..."
+                if mode == "in_stock"
+                else "Queued for background price & market research..."
+            ),
             image_url=(image_url or "").strip()[:1000],
         )
         session.add(item)

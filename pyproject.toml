@@ -37,6 +37,7 @@ dev = [
 
 [project.scripts]
 argos = "argos.main:run"
+argos-validate = "argos.validator:run_cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
