@@ -245,3 +245,52 @@ async def test_stock_watch_alerts_on_restock_regardless_of_price(tmp_path, monke
     r2 = await run_item_scan_now(item_id, settings=settings, alert_cb=fake_alert_cb)
     assert r2["new_alerts"] == 1
     assert alerts == ["back_in_stock"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_stock_page_falls_back_to_chromium_for_js_spa(monkeypatch):
+    import httpx
+    from argos.providers.stock_page import fetch_stock_page
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str):
+            self.status_code = status_code
+            self.text = text
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str):
+            # Static HTTP shell lacks stock/price JSON-LD (client-rendered SPA)
+            return _FakeResp(200, "<html><head><title>SPA Store</title></head><body><div id='root'></div></body></html>")
+
+    async def fake_chromium(url: str):
+        return (
+            200,
+            """
+            <html><body><main>
+              <h1>Hydrated SPA Product</h1>
+              <script type="application/ld+json">
+                {"@type":"Product","name":"Hydrated SPA Product","offers":{"@type":"Offer","price":"149.00","availability":"https://schema.org/InStock"}}
+              </script>
+            </main></body></html>
+            """,
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr("argos.providers.stock_page.is_browser_available", lambda: True)
+    monkeypatch.setattr("argos.providers.stock_page._fetch_stock_page_chromium", fake_chromium)
+
+    status, err = await fetch_stock_page("https://spa-store.example.com/p/1", Settings(database_url="sqlite:///:memory:"))
+    assert err is None
+    assert status is not None
+    assert status.in_stock is True
+    assert status.price_usd == 149.0
+    assert status.title == "Hydrated SPA Product"

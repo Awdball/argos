@@ -1,6 +1,7 @@
 """Direct product-page in-stock monitor provider (BigCommerce, Shopify, JSON-LD, Microdata, generic)."""
 
 from dataclasses import dataclass
+import asyncio
 import hashlib
 import html as html_lib
 import json
@@ -15,7 +16,13 @@ import httpx
 from argos.config import Settings
 from argos.models import WatchItem
 from argos.providers.base import BaseProvider, ProviderCapabilities, ProviderResult, RawListing
-from argos.providers.browser_utils import fetch_html_curl_cffi
+from argos.providers.browser_utils import (
+    BROWSER_LOCK,
+    fetch_html_curl_cffi,
+    get_async_playwright,
+    is_browser_available,
+    launch_stealth_chromium,
+)
 from argos.providers.registry import register_provider
 
 logger = logging.getLogger(__name__)
@@ -290,17 +297,52 @@ def parse_stock_page(raw_html: str, url: str = "") -> StockPageStatus:
     return StockPageStatus(None, "availability_indeterminate", title, price_usd, image_url)
 
 
+async def _fetch_stock_page_chromium(target: str) -> tuple[Optional[int], str]:
+    """Render a client-side SPA product URL in stealth Chromium and return (status, html)."""
+    if not is_browser_available():
+        return None, ""
+    async_pw, using_patchright = get_async_playwright()
+    async with BROWSER_LOCK, async_pw() as p:
+        browser = await launch_stealth_chromium(p)
+        try:
+            ctx = await browser.new_context(
+                viewport={"width": 1440, "height": 900},
+                timezone_id="America/Chicago",
+                locale="en-US",
+            )
+            if not using_patchright:
+                await ctx.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                )
+            page = await ctx.new_page()
+            resp = await page.goto(target, wait_until="domcontentloaded", timeout=20000)
+            status = resp.status if resp else None
+            if status in (404, 410):
+                return status, ""
+            try:
+                await page.wait_for_load_state("networkidle", timeout=4500)
+            except Exception:
+                await asyncio.sleep(2.5)
+            html_body = await page.content()
+            return status, html_body or ""
+        finally:
+            await browser.close()
+
+
 async def fetch_stock_page(url: str, settings: Settings) -> tuple[Optional[StockPageStatus], Optional[str]]:
-    """Fetch and parse a direct product URL, falling back to curl_cffi on anti-bot blocks."""
+    """Fetch and parse a direct product URL, falling back to curl_cffi and Chromium on JS-rendered SPAs."""
     target = (url or "").strip()
     if not target:
         return None, "missing_watch_url"
 
     html_body = ""
     last_err = ""
+    best_parsed: Optional[StockPageStatus] = None
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=_BROWSER_HEADERS) as client:
             resp = await client.get(target)
+            if resp.status_code in (404, 410):
+                return None, f"HTTP {resp.status_code}"
             if resp.status_code == 200:
                 html_body = resp.text
             else:
@@ -310,19 +352,42 @@ async def fetch_stock_page(url: str, settings: Settings) -> tuple[Optional[Stock
 
     if not html_body:
         cffi = await fetch_html_curl_cffi(target, timeout=15.0)
+        if cffi and cffi[0] in (404, 410):
+            return None, f"HTTP {cffi[0]} (curl_cffi)"
         if cffi and cffi[0] == 200 and cffi[1]:
             html_body = cffi[1]
             last_err = ""
         elif cffi:
             last_err = f"HTTP {cffi[0]} (curl_cffi)"
 
-    if not html_body:
-        return None, last_err or "fetch_failed"
+    if html_body:
+        best_parsed = parse_stock_page(html_body, target)
+        if best_parsed.in_stock is not None:
+            return best_parsed, None
 
-    parsed = parse_stock_page(html_body, target)
-    if parsed.in_stock is None:
-        return parsed, f"indeterminate:{parsed.reason}"
-    return parsed, None
+    # Fallback: client-side SPA hydration (static HTML had no stock indicator, or HTTP was blocked)
+    if is_browser_available():
+        try:
+            br_status, br_html = await _fetch_stock_page_chromium(target)
+            if br_status in (404, 410):
+                return None, f"HTTP {br_status} (chromium)"
+            if br_html:
+                br_parsed = parse_stock_page(br_html, target)
+                if br_parsed.in_stock is not None:
+                    return br_parsed, None
+                if best_parsed is None or (br_parsed.price_usd and not best_parsed.price_usd):
+                    best_parsed = br_parsed
+        except Exception as exc:
+            logger.debug("Stock page Chromium fallback failed for %s: %s", target, exc)
+            if not last_err:
+                last_err = str(exc)
+
+    if best_parsed is not None:
+        if best_parsed.in_stock is None:
+            return best_parsed, f"indeterminate:{best_parsed.reason}"
+        return best_parsed, None
+
+    return None, last_err or "fetch_failed"
 
 
 @register_provider
