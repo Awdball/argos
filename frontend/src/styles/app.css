@@ -410,11 +410,81 @@ button:focus-visible {
   margin-block-end: 1.25rem;
 }
 
+.quick-add-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 1rem;
+  margin-block-end: 0.7rem;
+}
+
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.45rem 0.2rem 0.2rem;
+  margin: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-canvas, var(--bg-surface));
+}
+
+.mode-hint-btn {
+  background: transparent;
+  padding: 0;
+  cursor: help;
+  margin-inline-end: 0.25rem;
+}
+
+.mode-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  min-height: 32px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mode-pill input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.mode-pill.is-active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-card);
+}
+
+.quick-add-help {
+  font-size: 0.83rem;
+  color: var(--text-muted);
+}
+
+.quick-add-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.quick-add-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .quick-add-row {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 0.65rem;
-  align-items: center;
+  align-items: end;
 }
 
 @media (max-width: 640px) {

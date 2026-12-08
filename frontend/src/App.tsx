@@ -74,7 +74,9 @@ export function App() {
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Quick Add state
+  const [quickMode, setQuickMode] = useState<"deal" | "in_stock">("deal");
   const [quickInput, setQuickInput] = useState("");
+  const [quickStockName, setQuickStockName] = useState("");
   const [quickMaxPrice, setQuickMaxPrice] = useState("");
   const [quickHot, setQuickHot] = useState(false);
   const [quickWishlist, setQuickWishlist] = useState(false);
@@ -211,15 +213,22 @@ export function App() {
     e.preventDefault();
     const raw = quickInput.trim();
     if (!raw) return;
-    setAdding(true);
     const isUrl = /^https?:\/\//i.test(raw);
+    const isStock = quickMode === "in_stock" || isUrl;
+    if (isStock && !isUrl) {
+      notify("Enter a full product URL starting with https:// or http:// for In-Stock Monitor.");
+      document.getElementById("qa-input")?.focus();
+      return;
+    }
+    setAdding(true);
     try {
       const created = await apiJson<WatchItemView>("/api/items/induct", {
         method: "POST",
         body: JSON.stringify({
           raw_request: raw,
-          watch_mode: isUrl ? "in_stock" : "deal",
-          watch_url: isUrl ? raw : "",
+          custom_name: isStock && quickStockName.trim() ? quickStockName.trim() : undefined,
+          watch_mode: isStock ? "in_stock" : "deal",
+          watch_url: isStock ? raw : "",
           max_price_usd: quickMaxPrice ? Number(quickMaxPrice) : undefined,
           is_hot: quickHot,
           auto_activate: true,
@@ -229,11 +238,16 @@ export function App() {
         }),
       });
       setQuickInput("");
+      setQuickStockName("");
       setQuickMaxPrice("");
       setQuickHot(false);
       setQuickWishlist(false);
       setJustAdded(created);
-      notify(`Added "${created.name}". Researching prices in background.`);
+      notify(
+        isStock
+          ? `Added "${created.name}" to In-Stock Monitor.`
+          : `Added "${created.name}". Researching prices in background.`
+      );
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not add watch item");
@@ -523,28 +537,155 @@ export function App() {
           <>
             <section className="panel quick-add-bar" aria-label="Add item to watch">
               <form onSubmit={handleQuickAdd}>
+                <div className="quick-add-header">
+                  <fieldset className="mode-switch">
+                    <legend className="visually-hidden">Watch type</legend>
+                    <label className={`mode-pill ${quickMode === "deal" ? "is-active" : ""}`}>
+                      <input
+                        type="radio"
+                        name="watch_mode"
+                        value="deal"
+                        checked={quickMode === "deal"}
+                        onChange={() => setQuickMode("deal")}
+                      />
+                      <span>Deal Hunter</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="target-hint-icon mode-hint-btn"
+                      aria-label="About Deal Hunter mode"
+                      aria-expanded="false"
+                      {...({
+                        interestfor: "tip-mode-deal",
+                        popovertarget: "tip-mode-deal",
+                        popovertargetaction: "show",
+                      } as Record<string, string>)}
+                    >
+                      ?
+                    </button>
+                    <div
+                      id="tip-mode-deal"
+                      role="tooltip"
+                      {...({ popover: "hint" } as Record<string, string>)}
+                      className="action-tip"
+                    >
+                      Search marketplaces, retailers, and local listings for price drops below your target. (Pasting an https:// URL auto-switches to In-Stock Monitor.)
+                    </div>
+
+                    <label className={`mode-pill ${quickMode === "in_stock" ? "is-active" : ""}`}>
+                      <input
+                        type="radio"
+                        name="watch_mode"
+                        value="in_stock"
+                        checked={quickMode === "in_stock"}
+                        onChange={() => setQuickMode("in_stock")}
+                      />
+                      <span>In-Stock Monitor</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="target-hint-icon mode-hint-btn"
+                      aria-label="About In-Stock Monitor mode"
+                      aria-expanded="false"
+                      {...({
+                        interestfor: "tip-mode-stock",
+                        popovertarget: "tip-mode-stock",
+                        popovertargetaction: "show",
+                      } as Record<string, string>)}
+                    >
+                      ?
+                    </button>
+                    <div
+                      id="tip-mode-stock"
+                      role="tooltip"
+                      {...({ popover: "hint" } as Record<string, string>)}
+                      className="action-tip"
+                    >
+                      Monitor one exact product web page for out-of-stock to in-stock restock alerts every 15m (or 5m if Hot).
+                    </div>
+                  </fieldset>
+                  <span id="qa-mode-help" className="quick-add-help">
+                    {quickMode === "in_stock"
+                      ? "Paste the exact product web page URL to watch for restock alerts."
+                      : "Describe the product & model number — or switch to In-Stock Monitor (or paste a URL) to track restocks."}
+                  </span>
+                </div>
+
                 <div className="quick-add-row">
-                  <input
-                    type="text"
-                    aria-label="Product name or direct URL to watch"
-                    placeholder="What are you watching? Paste a product URL for In-Stock alert, or describe an item..."
-                    value={quickInput}
-                    onChange={(e) => setQuickInput(e.target.value)}
-                    required
-                  />
-                  <button type="submit" className="btn btn-primary" disabled={adding}>
-                    {adding ? "Adding..." : /^https?:\/\//i.test(quickInput.trim()) ? "Watch In-Stock" : "Add Watch"}
-                  </button>
+                  <div className="quick-add-input-wrap">
+                    <label htmlFor="qa-input" className="quick-add-label">
+                      {quickMode === "in_stock"
+                        ? "Product Web Page URL"
+                        : "Product Description & Model Number"}
+                    </label>
+                    <input
+                      id="qa-input"
+                      name={quickMode === "in_stock" ? "watch_url" : "raw_request"}
+                      type={quickMode === "in_stock" ? "url" : "text"}
+                      autoCorrect={quickMode === "in_stock" ? "off" : undefined}
+                      autoCapitalize={quickMode === "in_stock" ? "none" : undefined}
+                      spellCheck={quickMode === "in_stock" ? false : undefined}
+                      enterKeyHint="done"
+                      aria-describedby="qa-mode-help"
+                      placeholder={
+                        quickMode === "in_stock"
+                          ? "https://store.example.com/product/..."
+                          : "e.g. Milwaukee M18 Fuel blower 3017-20, or paste https:// URL for stock check"
+                      }
+                      value={quickInput}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuickInput(val);
+                        if (quickMode === "deal" && /^https?:\/\//i.test(val.trim())) {
+                          setQuickMode("in_stock");
+                        }
+                      }}
+                      required
+                    />
+                  </div>
+                  <HintButton
+                    type="submit"
+                    className="btn btn-primary"
+                    style={{ alignSelf: "end" }}
+                    disabled={adding}
+                    hint={
+                      quickMode === "in_stock"
+                        ? "Start monitoring this product URL for back-in-stock alerts."
+                        : "Research retail prices, targets, and start scanning marketplaces."
+                    }
+                  >
+                    {adding
+                      ? "Adding..."
+                      : quickMode === "in_stock"
+                      ? "Watch In-Stock"
+                      : "Add Watch"}
+                  </HintButton>
                 </div>
 
                 <div className="quick-add-options">
+                  {quickMode === "in_stock" ? (
+                    <div className="inline-field">
+                      <label htmlFor="qa-stock-name">Item Name</label>
+                      <input
+                        id="qa-stock-name"
+                        name="custom_name"
+                        type="text"
+                        placeholder="Auto-detected"
+                        style={{ width: "170px" }}
+                        value={quickStockName}
+                        onChange={(e) => setQuickStockName(e.target.value)}
+                      />
+                    </div>
+                  ) : null}
                   <div className="inline-field">
-                    <label htmlFor="qa-max">Target Price ($)</label>
+                    <label htmlFor="qa-max">
+                      {quickMode === "in_stock" ? "Max Price Cap ($)" : "Target Price ($)"}
+                    </label>
                     <input
                       id="qa-max"
                       type="number"
                       step="0.01"
-                      placeholder="Auto"
+                      placeholder={quickMode === "in_stock" ? "Any price" : "Auto"}
                       style={{ width: "96px" }}
                       value={quickMaxPrice}
                       onChange={(e) => setQuickMaxPrice(e.target.value)}
