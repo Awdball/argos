@@ -26,9 +26,11 @@ from argos.providers.browser_utils import (
 from argos.providers.link_resolver import (
     clean_retailer_url,
     is_intermediary_domain,
+    is_non_retail_source_url,
     resolve_and_validate_url,
 )
 from argos.providers.registry import register_provider
+from argos.providers.stock_page import parse_stock_page
 from argos.providers.web_search import (
     fetch_urls_exa,
     search_google_shopping_serpapi,
@@ -168,6 +170,7 @@ def extract_product_metadata(html: str) -> Optional[dict]:
     except Exception:
         soup = BeautifulSoup(html, "html.parser")
 
+    saw_oos_offer = False
     for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
         raw = script.string or script.get_text() or ""
         if not raw.strip():
@@ -188,6 +191,7 @@ def extract_product_metadata(html: str) -> Optional[dict]:
                     continue
                 avail = str(off.get("availability") or "").lower()
                 if any(tok in avail for tok in ("outofstock", "soldout", "discontinued")):
+                    saw_oos_offer = True
                     continue
                 price = _safe_float(off.get("price") or off.get("lowPrice"))
                 if price and price > 1.0:
@@ -212,6 +216,9 @@ def extract_product_metadata(html: str) -> Optional[dict]:
                         "condition": cond,
                         "image_url": str(img or ""),
                     }
+
+    if saw_oos_offer:
+        return None
 
     for attr_name, attr_val in [
         ("property", "product:price:amount"),
@@ -275,6 +282,8 @@ class UniversalRetailProvider(BaseProvider):
                     continue
                 dom = _domain_of(url)
                 if not dom or any(dom.endswith(s) for s in _SKIP_DOMAINS):
+                    continue
+                if not is_intermediary_domain(url) and is_non_retail_source_url(url):
                     continue
                 if url not in seen_urls:
                     seen_urls.add(url)
@@ -354,6 +363,8 @@ class UniversalRetailProvider(BaseProvider):
                 try:
                     resp = await client.get(url)
                     if resp.status_code == 200:
+                        if parse_stock_page(resp.text, url).in_stock is False:
+                            continue
                         meta = extract_product_metadata(resp.text)
                         if meta:
                             listing = await _build_validated_listing(
@@ -375,6 +386,9 @@ class UniversalRetailProvider(BaseProvider):
                         blocked_reasons[url] = f"HTTP {resp.status_code} anti-bot / access blocked"
                         cffi_res = await fetch_html_curl_cffi(url)
                         if cffi_res and cffi_res[0] == 200:
+                            if parse_stock_page(cffi_res[1], url).in_stock is False:
+                                blocked_reasons.pop(url, None)
+                                continue
                             meta = extract_product_metadata(cffi_res[1])
                             if meta:
                                 listing = await _build_validated_listing(
@@ -429,6 +443,7 @@ class UniversalRetailProvider(BaseProvider):
                                 exa_price,
                                 "new",
                                 page.get("text", ""),
+                                is_verified=False,
                             )
                             if listing:
                                 listings_by_url[listing.url] = listing
@@ -468,6 +483,8 @@ class UniversalRetailProvider(BaseProvider):
                                     if resp and resp.status >= 400:
                                         continue
                                     html_body = await page.content()
+                                    if parse_stock_page(html_body, url).in_stock is False:
+                                        continue
                                     meta = extract_product_metadata(html_body)
                                     price = meta["price"] if meta else None
                                     title = (meta.get("title") if meta else "") or await page.title()

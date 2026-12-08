@@ -185,9 +185,91 @@ async def test_slickdeals_verify_rejects_522_and_resolves_direct_url():
                 200,
                 text='<a class="dealDetails__buyButton" href="https://www.amazon.com/dp/B00FLYWNYQ?tag=sd-20">Buy</a>',
             )
-        return httpx.Response(200, text="<html>Instant Pot</html>")
+        return httpx.Response(
+            200,
+            text='<html><head><meta property="product:price:amount" content="69.00" /></head><body>Instant Pot</body></html>',
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(live_handler)) as client:
         ok2 = await SlickdealsProvider()._verify_live_deal(client, listing)
     assert ok2 is True
     assert listing.url == "https://www.amazon.com/dp/B00FLYWNYQ"
+
+
+@pytest.mark.asyncio
+async def test_slickdeals_and_vendor_verifier_reject_price_mismatch_and_oos(tmp_path, monkeypatch):
+    from argos.db import init_db
+    from argos.providers.vendor_verifier import verify_deal_at_vendor
+    from argos.scoring import evaluate_listing
+
+    # 1. Slickdeals claims $69 but vendor site is $149 (expired promo) -> rejected
+    def mismatch_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "slickdeals.net":
+            return httpx.Response(
+                200,
+                text='<a class="dealDetails__buyButton" href="https://www.amazon.com/dp/B00FLYWNYQ">Buy</a>',
+            )
+        return httpx.Response(
+            200,
+            text='<html><head><meta property="product:price:amount" content="149.00" /></head><body>Instant Pot</body></html>',
+        )
+
+    listing = RawListing(
+        provider="slickdeals",
+        external_id="sd2",
+        url="https://slickdeals.net/f/999-instant-pot",
+        title="Instant Pot $69",
+        price_usd=69.0,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mismatch_handler)) as client:
+        assert await SlickdealsProvider()._verify_live_deal(client, listing) is False
+
+    # 2. Universal/Aggregator deal rejected if vendor page shows OutOfStock or exceeds target
+    settings = Settings(database_url=f"sqlite:///{tmp_path / 'vv.db'}", enable_telegram=False)
+    init_db(settings.database_url)
+    item = WatchItem(
+        id=1,
+        name="Instant Pot Duo 6 Qt",
+        raw_request="Instant Pot Duo",
+        required_tokens=["instant", "pot"],
+        negative_keywords=["mini"],
+        new_deal_target_usd=80.0,
+        retail_baseline_usd=119.0,
+    )
+    raw = RawListing(
+        provider="universal_retail",
+        external_id="ur1",
+        url="https://shop.example.com/instant-pot",
+        title="Instant Pot Duo 6 Qt",
+        price_usd=65.0,
+        condition="new",
+        market_type="retail",
+        is_verified=False,
+    )
+    ev = evaluate_listing(raw, item, settings)
+    assert ev.passed is True
+
+    def oos_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text='<html><script type="application/ld+json">{"@type":"Product","name":"Instant Pot Duo 6 Qt","offers":{"@type":"Offer","price":"65.00","availability":"https://schema.org/OutOfStock"}}</script></html>',
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(oos_handler)) as client:
+        ok_oos, reason_oos, ev_oos = await verify_deal_at_vendor(raw, item, ev, settings, client=client)
+    assert ok_oos is False
+    assert "out_of_stock" in reason_oos or "price_not_confirmed" in reason_oos
+    assert ev_oos.passed is False
+
+    def valid_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text='<html><script type="application/ld+json">{"@type":"Product","name":"Instant Pot Duo 6 Qt","offers":{"@type":"Offer","price":"74.99","availability":"https://schema.org/InStock"}}</script></html>',
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(valid_handler)) as client:
+        ok_good, _reason_good, ev_good = await verify_deal_at_vendor(raw, item, ev, settings, client=client)
+    assert ok_good is True
+    assert ev_good.passed is True
+    assert raw.price_usd == 74.99
+    assert raw.is_verified is True

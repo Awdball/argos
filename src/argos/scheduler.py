@@ -27,6 +27,7 @@ from argos.models import (
 )
 from argos.providers.base import BaseProvider, RawListing
 from argos.providers.registry import get_provider, load_all_providers
+from argos.providers.vendor_verifier import verify_deal_at_vendor
 from argos.scoring import EvaluationResult, evaluate_listing, should_notify, vet_deal_with_ai
 
 logger = logging.getLogger(__name__)
@@ -350,6 +351,8 @@ async def run_provider_for_item(
                 )
         ev = evaluate_listing(raw, item_snapshot, eff_settings)
         if ev.passed:
+            _ok_vendor, _v_reason, ev = await verify_deal_at_vendor(raw, item_snapshot, ev, eff_settings)
+        if ev.passed:
             ev = await vet_deal_with_ai(raw, item_snapshot, ev, eff_settings)
         evaluated.append((raw, ev))
 
@@ -423,7 +426,7 @@ async def run_provider_for_item(
                 existing.deal_score = ev.deal_score
                 existing.deal_reason = ev_reason
                 existing.last_seen_at = now
-                if existing.state == "new" and not ev.passed:
+                if existing.state == "new" and not (ev.passed and getattr(raw, "is_verified", True)):
                     existing.state = "ignored"
                 target_listing = existing
             else:
@@ -445,7 +448,7 @@ async def run_provider_for_item(
                     matched_bundle_names=ev.matched_bundle_names,
                     deal_score=ev.deal_score,
                     deal_reason=ev_reason,
-                    state="new" if ev.passed else "ignored",
+                    state="new" if (ev.passed and getattr(raw, "is_verified", True)) else "ignored",
                     first_seen_at=now,
                     last_seen_at=now,
                 )

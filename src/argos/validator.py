@@ -359,6 +359,75 @@ async def _run_isolated_synthetic_checks() -> List[Dict[str, Any]]:
                 }
             )
 
+        # 4. Vendor Verification Gate: Reject Slickdeals/snippet false positives (price mismatch / OOS), verify matching live vendor
+        t3 = time.perf_counter()
+        try:
+            import httpx
+            from argos.providers.vendor_verifier import verify_deal_at_vendor
+            from argos.scoring import evaluate_listing
+
+            item_v = WatchItem(
+                id=99,
+                name="Milwaukee M18 Fuel Blower",
+                raw_request="Milwaukee M18 Fuel Blower",
+                required_tokens=["milwaukee", "blower"],
+                negative_keywords=["battery only"],
+                new_deal_target_usd=150.0,
+                retail_baseline_usd=199.0,
+            )
+            fake_raw = RawListing(
+                provider="slickdeals",
+                external_id="val-sd-1",
+                url="https://vendor.example.com/blower",
+                title="Milwaukee M18 Fuel Blower",
+                price_usd=99.0,
+                condition="new",
+                market_type="retail",
+                is_verified=False,
+            )
+            ev0 = evaluate_listing(fake_raw, item_v, settings)
+            assert ev0.passed is True
+
+            def _bad_vendor(_req: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    text='<html><script type="application/ld+json">{"@type":"Product","name":"Milwaukee M18 Fuel Blower","offers":{"@type":"Offer","price":"189.00","availability":"https://schema.org/InStock"}}</script></html>',
+                )
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_bad_vendor)) as client:
+                ok_bad, _r_bad, ev_bad = await verify_deal_at_vendor(fake_raw, item_v, ev0, settings, client=client)
+            assert ok_bad is False and ev_bad.passed is False
+
+            def _good_vendor(_req: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    text='<html><script type="application/ld+json">{"@type":"Product","name":"Milwaukee M18 Fuel Blower","offers":{"@type":"Offer","price":"139.00","availability":"https://schema.org/InStock"}}</script></html>',
+                )
+
+            fake_raw.price_usd = 135.0
+            ev1 = evaluate_listing(fake_raw, item_v, settings)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_good_vendor)) as client:
+                ok_good, _r_good, ev_good = await verify_deal_at_vendor(fake_raw, item_v, ev1, settings, client=client)
+            assert ok_good is True and ev_good.passed is True and fake_raw.price_usd == 139.0
+
+            results.append(
+                {
+                    "name": "e2e_vendor_deal_verification",
+                    "passed": True,
+                    "detail": "Rejected inflated/stale vendor price ($189 vs $99) and confirmed live vendor price ($139) + stock",
+                    "duration_ms": round((time.perf_counter() - t3) * 1000, 1),
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "name": "e2e_vendor_deal_verification",
+                    "passed": False,
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "duration_ms": round((time.perf_counter() - t3) * 1000, 1),
+                }
+            )
+
     return results
 
 

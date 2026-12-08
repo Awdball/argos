@@ -55,7 +55,7 @@ def test_validator_synthetic_e2e_and_live_audit(tmp_path):
     report = run_full_validation(settings, include_live_audit=True)
     assert report["ok"] is True
     assert report["summary"]["failed"] == 0
-    assert len(report["synthetic_checks"]) == 3
+    assert len(report["synthetic_checks"]) == 4
 
     app = create_app(settings, enable_background=False)
     with TestClient(app) as client:

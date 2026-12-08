@@ -15,12 +15,18 @@ from bs4 import BeautifulSoup
 from argos.config import Settings
 from argos.models import WatchItem
 from argos.providers.base import BaseProvider, ProviderCapabilities, ProviderResult, RawListing
+from argos.providers.browser_utils import fetch_html_curl_cffi
 from argos.providers.link_resolver import (
     DEAD_STATUS_CODES,
     clean_retailer_url,
-    is_intermediary_domain,
+    domain_of,
+    extract_outbound_retailer_candidates,
+    is_non_retail_source_url,
+    resolve_and_validate_url,
 )
 from argos.providers.registry import register_provider
+from argos.providers.stock_page import parse_stock_page
+from argos.providers.universal_retail import extract_price_from_text, extract_product_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -147,34 +153,90 @@ class SlickdealsProvider(BaseProvider):
     )
 
     async def _verify_live_deal(self, client: httpx.AsyncClient, listing: RawListing) -> bool:
-        """Fetch thread page and optional merchant link to reject expired or 404 deals."""
+        """Fetch thread page, resolve outbound merchant link, and validate live price & stock on the vendor site."""
         try:
             resp = await client.get(listing.url)
-            if resp.status_code in (404, 410):
+            thread_status = resp.status_code
+            thread_html = resp.text if thread_status == 200 else ""
+            if thread_status != 200 and thread_status not in (404, 410):
+                cffi_t = await fetch_html_curl_cffi(listing.url, timeout=10.0)
+                if cffi_t and cffi_t[0] == 200:
+                    thread_status = 200
+                    thread_html = cffi_t[1]
+
+            if thread_status != 200 or not thread_html:
+                listing.is_verified = False
                 return False
-            if resp.status_code != 200:
-                return True
-            if is_slickdeals_thread_expired(resp.text):
+            if is_slickdeals_thread_expired(thread_html):
+                listing.is_verified = False
                 return False
 
-            merchant_url = extract_merchant_url_from_thread(resp.text)
-            if merchant_url:
-                try:
-                    m_resp = await client.get(merchant_url)
-                    if m_resp.status_code in DEAD_STATUS_CODES:
-                        return False
-                    if m_resp.status_code == 200:
-                        m_head = m_resp.text[:8000].lower()
-                        if any(re.search(p, m_head) for p in _OOS_MERCHANT_PATTERNS):
-                            return False
-                    final_url = str(m_resp.url)
-                    if final_url and not is_intermediary_domain(final_url):
-                        listing.url = clean_retailer_url(final_url)
-                except httpx.HTTPError:
-                    return False
+            candidates: List[str] = []
+            primary = extract_merchant_url_from_thread(thread_html)
+            if primary:
+                candidates.append(primary)
+            for c in extract_outbound_retailer_candidates(thread_html, source_url=listing.url):
+                if c not in candidates:
+                    candidates.append(c)
+
+            merchant_url: Optional[str] = None
+            for cand_u in candidates[:5]:
+                resolved = await resolve_and_validate_url(cand_u, client=client)
+                if resolved and not is_non_retail_source_url(resolved):
+                    merchant_url = resolved
+                    break
+
+            if not merchant_url:
+                listing.is_verified = False
+                return False
+
+            m_resp = await client.get(merchant_url)
+            m_status = m_resp.status_code
+            m_html = m_resp.text if m_status == 200 else ""
+            final_url = clean_retailer_url(str(m_resp.url) or merchant_url)
+            if m_status in (403, 429, 503):
+                cffi_m = await fetch_html_curl_cffi(final_url, timeout=10.0)
+                if cffi_m:
+                    m_status, m_html = cffi_m[0], cffi_m[1]
+
+            if m_status in DEAD_STATUS_CODES or m_status != 200 or not m_html or is_non_retail_source_url(final_url):
+                listing.is_verified = False
+                return False
+
+            m_head = m_html[:8000].lower()
+            if any(re.search(p, m_head) for p in _OOS_MERCHANT_PATTERNS):
+                listing.is_verified = False
+                return False
+
+            stock = parse_stock_page(m_html, final_url)
+            if stock.in_stock is False:
+                listing.is_verified = False
+                return False
+
+            meta = extract_product_metadata(m_html)
+            vendor_price: Optional[float] = (
+                float(meta["price"]) if meta and meta.get("price") else stock.price_usd
+            )
+            if vendor_price is None:
+                vendor_price = extract_price_from_text(m_html)
+
+            if vendor_price is None or vendor_price <= 0:
+                listing.is_verified = False
+                return False
+
+            if listing.price_usd and vendor_price > float(listing.price_usd) * 1.15:
+                listing.is_verified = False
+                return False
+
+            listing.price_usd = round(float(vendor_price), 2)
+            listing.url = final_url
+            listing.location_text = domain_of(final_url) or listing.location_text
+            listing.is_verified = True
+            return True
         except Exception as exc:
             logger.debug("Slickdeals thread verify failed for %s: %s", listing.url, exc)
-        return True
+            listing.is_verified = False
+            return False
 
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:
         queries = (watch_item.search_queries or [watch_item.name])[:3]
