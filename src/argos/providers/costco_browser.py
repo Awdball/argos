@@ -17,7 +17,7 @@ from argos.providers.browser_utils import (
     BROWSER_LOCK,
     get_async_playwright,
     is_browser_available,
-    launch_stealth_chromium,
+    stealth_browser_session,
 )
 from argos.providers.registry import register_provider
 
@@ -127,8 +127,7 @@ class CostcoBrowserProvider(BaseProvider):
         calls = 0
 
         async with BROWSER_LOCK, async_pw() as p:
-            browser = await launch_stealth_chromium(p)
-            try:
+            async with stealth_browser_session(p, cdp_url=settings.chromium_cdp_url) as (browser, _is_remote):
                 context = await browser.new_context(
                     viewport={"width": 1440, "height": 900},
                     timezone_id="America/Chicago",
@@ -139,47 +138,48 @@ class CostcoBrowserProvider(BaseProvider):
                         "Chrome/131.0.0.0 Safari/537.36"
                     ),
                 )
-                if not using_patchright:
-                    await context.add_init_script(_STEALTH_INIT_JS)
-                page = await context.new_page()
+                try:
+                    if not using_patchright:
+                        await context.add_init_script(_STEALTH_INIT_JS)
+                    page = await context.new_page()
 
-                for idx, q in enumerate(queries):
-                    if idx > 0:
-                        await asyncio.sleep(random.uniform(2.5, 4.5))
-                    calls += 1
-                    search_url = f"https://www.costco.com/s?keyword={quote_plus(q)}"
-                    try:
-                        await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
-                        await asyncio.sleep(random.uniform(4.5, 6.0))
+                    for idx, q in enumerate(queries):
+                        if idx > 0:
+                            await asyncio.sleep(random.uniform(2.5, 4.5))
+                        calls += 1
+                        search_url = f"https://www.costco.com/s?keyword={quote_plus(q)}"
+                        try:
+                            await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
+                            await asyncio.sleep(random.uniform(4.5, 6.0))
 
-                        cards = await page.evaluate(
-                            """() => {
-                                const links = Array.from(document.querySelectorAll('a[href*=".product."]'));
-                                const seenHref = new Set();
-                                const out = [];
-                                for (const a of links) {
-                                    const href = a.getAttribute('href') || '';
-                                    if (!href || seenHref.has(href)) continue;
-                                    const card = a.closest('[data-testid*="ProductTile"], .product-tile-set, .product, div') || a;
-                                    const text = (card.innerText || a.innerText || '').trim();
-                                    if (!text.includes('$')) continue;
-                                    seenHref.add(href);
-                                    const img = card.querySelector('img');
-                                    out.push({
-                                        href,
-                                        text,
-                                        image_url: img ? (img.getAttribute('src') || '') : ''
-                                    });
-                                    if (out.length >= 20) break;
-                                }
-                                return out;
-                            }"""
-                        )
-                        for item in parse_costco_cards(cards):
-                            seen.setdefault(item.external_id, item)
-                    except Exception as exc:
-                        logger.warning("Costco browser query %r failed: %s", q, exc)
-            finally:
-                await browser.close()
+                            cards = await page.evaluate(
+                                """() => {
+                                    const links = Array.from(document.querySelectorAll('a[href*=".product."]'));
+                                    const seenHref = new Set();
+                                    const out = [];
+                                    for (const a of links) {
+                                        const href = a.getAttribute('href') || '';
+                                        if (!href || seenHref.has(href)) continue;
+                                        const card = a.closest('[data-testid*="ProductTile"], .product-tile-set, .product, div') || a;
+                                        const text = (card.innerText || a.innerText || '').trim();
+                                        if (!text.includes('$')) continue;
+                                        seenHref.add(href);
+                                        const img = card.querySelector('img');
+                                        out.push({
+                                            href,
+                                            text,
+                                            image_url: img ? (img.getAttribute('src') || '') : ''
+                                        });
+                                        if (out.length >= 20) break;
+                                    }
+                                    return out;
+                                }"""
+                            )
+                            for item in parse_costco_cards(cards):
+                                seen.setdefault(item.external_id, item)
+                        except Exception as exc:
+                            logger.warning("Costco browser query %r failed: %s", q, exc)
+                finally:
+                    await context.close()
 
         return ProviderResult(listings=list(seen.values()), api_calls=calls)

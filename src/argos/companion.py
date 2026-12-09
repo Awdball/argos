@@ -147,7 +147,7 @@ def build_item_companion_view(
             continue
         if is_non_retail_source_url(b.url or b.source or ""):
             continue
-        dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
+        dom = _domain_of(b.url) or b.source.lower().removeprefix("www.")
         if not dom or is_non_retail_source_url(dom):
             continue
         raw_src = (b.source or "").strip()
@@ -178,7 +178,7 @@ def build_item_companion_view(
         notes: str = "",
         uncommon: bool = False,
     ) -> None:
-        clean_dom = dom.lower().lstrip("www.")
+        clean_dom = dom.lower().removeprefix("www.")
         if not clean_dom or clean_dom in seen_domains or is_non_retail_source_url(clean_dom):
             return
         seen_domains.add(clean_dom)
@@ -204,7 +204,7 @@ def build_item_companion_view(
             )
             source_detail = f"Live {live['provider']} scan ({verified_note}) from {clean_dom}"
             observed_at = live.get("last_seen_at")
-        elif gap and any(code in (gap.reason or "") for code in ("403", "429", "503", "anti-bot")):
+        elif gap and gap.status != "resolved" and any(code in (gap.reason or "") for code in ("403", "429", "503", "anti-bot")):
             status = "blocked"
             status_label = "Anti-Bot Blocked"
             price = bench["price_usd"] if bench else None
@@ -217,7 +217,7 @@ def build_item_companion_view(
                 else f"Anti-bot / WAF blocked automated scan: {gap.reason[:120]}"
             )
             observed_at = bench.get("observed_at") if bench else None
-        elif gap:
+        elif gap and gap.status != "resolved":
             status = "unstructured"
             status_label = "Needs Custom Scraper"
             price = bench["price_usd"] if bench else None
@@ -325,7 +325,7 @@ def build_item_companion_view(
             continue
         if is_non_retail_source_url(b.url or b.source or ""):
             continue
-        dom = _domain_of(b.url) or b.source.lower().lstrip("www.")
+        dom = _domain_of(b.url) or b.source.lower().removeprefix("www.")
         if not dom or is_non_retail_source_url(dom):
             continue
         raw_src = (b.source or "").strip()
@@ -601,7 +601,7 @@ def build_dashboard_payload(
     gaps = session.scalars(
         select(ProviderGap).order_by(ProviderGap.occurrences.desc(), ProviderGap.domain.asc())
     ).all()
-    gap_map = {g.domain.lower().lstrip("www."): g for g in gaps}
+    gap_map = {g.domain.lower().removeprefix("www."): g for g in gaps}
 
     provs = list_providers(settings)
     month = utcnow().strftime("%Y-%m")
@@ -747,7 +747,7 @@ def build_wishlist_payload(
 ) -> Dict[str, Any]:
     """Assemble owner wishlist settings + shared friends/family wishlists with zero spoiler leaks."""
     gaps = session.scalars(select(ProviderGap)).all()
-    gap_map = {g.domain.lower().lstrip("www."): g for g in gaps}
+    gap_map = {g.domain.lower().removeprefix("www."): g for g in gaps}
 
     stmt = (
         select(WatchItem)

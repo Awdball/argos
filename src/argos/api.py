@@ -1732,7 +1732,7 @@ def create_app(
                 for lst in listings:
                     if lst.state in ("quiesced_expired", "quiesced_wrong_item", "bought"):
                         continue
-                    lst_dom = domain_of(lst.url) or lst.provider.lower().lstrip("www.")
+                    lst_dom = domain_of(lst.url) or lst.provider.lower().removeprefix("www.")
                     if lst_dom == clean_dom:
                         apply_listing_feedback(
                             session,

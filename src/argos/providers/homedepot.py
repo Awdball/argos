@@ -54,7 +54,7 @@ from argos.providers.base import (
     RawListing,
 )
 from argos.providers.registry import register_provider
-from argos.providers.web_search import _exa_mcp_search, _parse_exa_mcp_text
+from argos.providers.web_search import _exa_mcp_search, parallel_mcp_search, search_web
 
 logger = logging.getLogger(__name__)
 
@@ -133,57 +133,11 @@ def _norm_hit(title: str, url: str, snippet: str) -> Dict[str, str]:
 
 
 async def _parallel_search(query: str, max_results: int = 10) -> List[Dict[str, str]]:
-    """Keyless Parallel search MCP (fallback backend). Returns [] on any error."""
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "web_search",
-            "arguments": {
-                "objective": query,
-                "search_queries": [query],
-                "session_id": uuid.uuid4().hex,
-            },
-        },
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "User-Agent": "argos-deal-research/0.2",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=MCP_TIMEOUT) as client:
-            resp = await client.post(PARALLEL_MCP_URL, json=payload, headers=headers)
-            resp.raise_for_status()
-        text = _parse_exa_mcp_text(resp.text)
-    except Exception as exc:  # noqa: BLE001 - backend outage must not crash scans
-        logger.debug("parallel search failed for %r: %s", query, exc)
-        return []
-    if not text:
-        return []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        logger.debug("parallel search returned undecodable text for %r", query)
-        return []
-    hits: List[Dict[str, str]] = []
-    for res in data.get("results") or []:
-        if not isinstance(res, dict):
-            continue
-        url = res.get("url") or ""
-        if "homedepot" not in url:
-            continue
-        excerpts = res.get("excerpts") or []
-        if isinstance(excerpts, str):
-            excerpts = [excerpts]
-        snippet = " ".join(
-            " ".join(str(e).split()) for e in excerpts if e
-        )
-        hits.append(_norm_hit(res.get("title") or "", url, snippet))
-        if len(hits) >= max_results:
-            break
-    return hits
+    """Keyless Parallel search MCP (fallback backend with 429 cooldown)."""
+    return [
+        _norm_hit(h.get("title", ""), h.get("url", ""), h.get("snippet", ""))
+        for h in await parallel_mcp_search(query, max_results=max_results, domain_filter="homedepot", timeout=MCP_TIMEOUT)
+    ]
 
 
 @register_provider
@@ -196,8 +150,8 @@ class HomedepotProvider(BaseProvider):
         market_type="retail",
         requires_api_key=False,
         estimated_cost_per_call_usd=0.0,
-        normal_interval_minutes=5,
-        hot_interval_minutes=1,
+        normal_interval_minutes=360,
+        hot_interval_minutes=120,
     )
 
     def is_configured(self, settings: Settings) -> bool:
@@ -236,6 +190,17 @@ class HomedepotProvider(BaseProvider):
                     logger.debug("homedepot parallel search failed for %r: %s", q, exc)
                     par_hits = []
                 hd_exa = par_hits
+            if not hd_exa and (settings.searxng_url or settings.serpapi_key):
+                try:
+                    sx_hits = await search_web(f"site:{DOMAIN} {q}", settings, max_results=MAX_RESULTS_PER_QUERY)
+                    hd_exa = [
+                        _norm_hit(h.get("title", ""), h.get("url", ""), h.get("snippet", ""))
+                        for h in sx_hits
+                        if isinstance(h, dict) and DOMAIN in h.get("url", "").lower()
+                    ]
+                    par_worked = par_worked or bool(hd_exa)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("homedepot search_web fallback failed for %r: %s", q, exc)
             hits.extend(hd_exa)
             await self._sleep(BACKOFF_SECONDS)
 

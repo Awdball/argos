@@ -17,7 +17,7 @@ from argos.providers.browser_utils import (
     BROWSER_LOCK,
     get_async_playwright,
     is_browser_available,
-    launch_stealth_chromium,
+    stealth_browser_session,
 )
 from argos.providers.registry import register_provider
 
@@ -137,8 +137,7 @@ class BestBuyBrowserProvider(BaseProvider):
         blocked_err: Optional[str] = None
 
         async with BROWSER_LOCK, async_pw() as p:
-            browser = await launch_stealth_chromium(p)
-            try:
+            async with stealth_browser_session(p, cdp_url=settings.chromium_cdp_url) as (browser, _is_remote):
                 context = await browser.new_context(
                     viewport={"width": 1440, "height": 900},
                     timezone_id="America/Chicago",
@@ -149,55 +148,56 @@ class BestBuyBrowserProvider(BaseProvider):
                         "Chrome/131.0.0.0 Safari/537.36"
                     ),
                 )
-                if not using_patchright:
-                    await context.add_init_script(_STEALTH_INIT_JS)
-                page = await context.new_page()
+                try:
+                    if not using_patchright:
+                        await context.add_init_script(_STEALTH_INIT_JS)
+                    page = await context.new_page()
 
-                for idx, q in enumerate(queries):
-                    if idx > 0:
-                        await asyncio.sleep(random.uniform(2.5, 5.0))
-                    calls += 1
-                    search_url = f"https://www.bestbuy.com/site/searchpage.jsp?st={quote_plus(q)}"
-                    try:
-                        await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
-                        await asyncio.sleep(random.uniform(2.5, 4.0))
+                    for idx, q in enumerate(queries):
+                        if idx > 0:
+                            await asyncio.sleep(random.uniform(2.5, 5.0))
+                        calls += 1
+                        search_url = f"https://www.bestbuy.com/site/searchpage.jsp?st={quote_plus(q)}"
+                        try:
+                            await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
+                            await asyncio.sleep(random.uniform(2.5, 4.0))
 
-                        for _ in range(2):
-                            await page.evaluate(
-                                f"window.scrollBy(0, {random.randint(400, 750)});"
+                            for _ in range(2):
+                                await page.evaluate(
+                                    f"window.scrollBy(0, {random.randint(400, 750)});"
+                                )
+                                await asyncio.sleep(random.uniform(1.0, 2.0))
+
+                            cards = await page.evaluate(
+                                """() => {
+                                    const lis = Array.from(document.querySelectorAll('li.sku-item, [data-testid="sku-item"], .product-list-item'));
+                                    return lis.slice(0, 20).map(li => {
+                                        const link = li.querySelector('a[href*="/product/"], a[href*="/site/"], a[href]');
+                                        const img = li.querySelector('img');
+                                        return {
+                                            sku: li.getAttribute('data-sku-id') || '',
+                                            href: link ? (link.getAttribute('href') || '') : '',
+                                            text: (li.innerText || '').trim(),
+                                            image_url: img ? (img.getAttribute('src') || '') : ''
+                                        };
+                                    });
+                                }"""
                             )
-                            await asyncio.sleep(random.uniform(1.0, 2.0))
-
-                        cards = await page.evaluate(
-                            """() => {
-                                const lis = Array.from(document.querySelectorAll('li.sku-item, [data-testid="sku-item"], .product-list-item'));
-                                return lis.slice(0, 20).map(li => {
-                                    const link = li.querySelector('a[href*="/product/"], a[href*="/site/"], a[href]');
-                                    const img = li.querySelector('img');
-                                    return {
-                                        sku: li.getAttribute('data-sku-id') || '',
-                                        href: link ? (link.getAttribute('href') || '') : '',
-                                        text: (li.innerText || '').trim(),
-                                        image_url: img ? (img.getAttribute('src') || '') : ''
-                                    };
-                                });
-                            }"""
-                        )
-                        parsed = parse_bestbuy_cards(cards)
-                        if not parsed:
-                            body_text = await page.evaluate(
-                                "() => document.body ? document.body.innerText : ''"
-                            )
-                            if _is_blocked_page(page.url, await page.title(), body_text):
-                                blocked_err = "Best Buy blocked or gated by anti-bot check; stopping cleanly."
-                                logger.warning(blocked_err)
-                                break
-                        for item in parsed:
-                            seen.setdefault(item.external_id, item)
-                    except Exception as exc:
-                        logger.warning("Best Buy browser query %r failed: %s", q, exc)
-            finally:
-                await browser.close()
+                            parsed = parse_bestbuy_cards(cards)
+                            if not parsed:
+                                body_text = await page.evaluate(
+                                    "() => document.body ? document.body.innerText : ''"
+                                )
+                                if _is_blocked_page(page.url, await page.title(), body_text):
+                                    blocked_err = "Best Buy blocked or gated by anti-bot check; stopping cleanly."
+                                    logger.warning(blocked_err)
+                                    break
+                            for item in parsed:
+                                seen.setdefault(item.external_id, item)
+                        except Exception as exc:
+                            logger.warning("Best Buy browser query %r failed: %s", q, exc)
+                finally:
+                    await context.close()
 
         return ProviderResult(
             listings=list(seen.values()),

@@ -460,7 +460,7 @@ async def run_provider_for_item(
 
             # Auto-resolve any open ProviderGap if this URL yielded a real price.
             if price_val > 0 and raw.url:
-                dom = urlparse(raw.url).netloc.lower().lstrip("www.")
+                dom = urlparse(raw.url).netloc.lower().removeprefix("www.")
                 if dom:
                     gap = session.scalar(
                         select(ProviderGap).where(
@@ -582,6 +582,9 @@ async def ingest_external_listing(
                 retail_baseline_usd=it.retail_baseline_usd,
                 new_deal_target_usd=it.new_deal_target_usd,
                 used_deal_target_usd=it.used_deal_target_usd,
+                trusted_retailers=list(it.trusted_retailers or []),
+                variant_specs=getattr(it, "variant_specs", None),
+                watch_mode=getattr(it, "watch_mode", "deal"),
                 radius_miles=it.radius_miles,
                 is_hot=it.is_hot,
                 status=it.status,
@@ -589,20 +592,41 @@ async def ingest_external_listing(
             for it in items
         ]
 
-    matched_evals: List[tuple[WatchItem, EvaluationResult]] = []
+    matched_evals: List[tuple[WatchItem, EvaluationResult, bool]] = []
+    is_retail_ingest = raw.market_type == "retail" or raw.condition == "new"
     for snap in snapshots:
         ev = evaluate_listing(raw, snap, settings)
         if ev.passed:
             ev = await vet_deal_with_ai(raw, snap, ev, settings)
             if ev.passed:
-                matched_evals.append((snap, ev))
+                matched_evals.append((snap, ev, True))
+        elif is_retail_ingest and ev.reason.startswith("above_target:"):
+            # Record live retail price observation (non-alerting) so retailer_matrix stays current.
+            vet_ev = await vet_deal_with_ai(
+                raw,
+                snap,
+                EvaluationResult(
+                    True,
+                    ev.landed_cost_usd,
+                    ev.deal_score,
+                    ev.reason,
+                    matched_bundle=ev.matched_bundle,
+                    matched_bundle_names=ev.matched_bundle_names,
+                    effective_target_usd=ev.effective_target_usd,
+                ),
+                settings,
+            )
+            if vet_ev.passed:
+                matched_evals.append((snap, ev, False))
 
     now = utcnow()
     pending_alerts: List[tuple[int, int, str]] = []
     results: List[dict] = []
+    deal_matches_count = 0
+    observations_count = 0
 
     with get_session() as session:
-        for snap, ev in matched_evals:
+        for snap, ev, deal_matched in matched_evals:
             existing = session.scalar(
                 select(Listing).where(
                     Listing.watch_item_id == snap.id,
@@ -610,14 +634,22 @@ async def ingest_external_listing(
                     Listing.external_id == raw.external_id,
                 )
             )
-            notify, notify_reason = should_notify(
-                existing, ev.landed_cost_usd, ev, settings, now=now
-            )
-            if notify and not getattr(raw, "is_verified", True):
-                notify = False
-                ev_reason = f"{ev.reason} [unverified snippet — alert suppressed]"
+            if deal_matched:
+                deal_matches_count += 1
+                notify, notify_reason = should_notify(
+                    existing, ev.landed_cost_usd, ev, settings, now=now
+                )
+                if notify and not getattr(raw, "is_verified", True):
+                    notify = False
+                    ev_reason = f"{ev.reason} [unverified snippet — alert suppressed]"
+                else:
+                    ev_reason = ev.reason
             else:
+                observations_count += 1
+                notify = False
+                notify_reason = ev.reason
                 ev_reason = ev.reason
+
             price_val = float(raw.price_usd or 0.0)
             ship_val = float(raw.shipping_usd or 0.0)
             if existing:
@@ -627,6 +659,8 @@ async def ingest_external_listing(
                 existing.deal_score = ev.deal_score
                 existing.deal_reason = ev_reason
                 existing.last_seen_at = now
+                if existing.state == "new" and not deal_matched:
+                    existing.state = "ignored"
                 target_listing = existing
             else:
                 target_listing = Listing(
@@ -647,7 +681,7 @@ async def ingest_external_listing(
                     matched_bundle_names=ev.matched_bundle_names,
                     deal_score=ev.deal_score,
                     deal_reason=ev_reason,
-                    state="new",
+                    state="new" if deal_matched else "ignored",
                     first_seen_at=now,
                     last_seen_at=now,
                 )
@@ -655,11 +689,23 @@ async def ingest_external_listing(
                 session.flush()
             if notify:
                 pending_alerts.append((snap.id, target_listing.id, notify_reason))
+            if price_val > 0 and raw.url:
+                dom = urlparse(raw.url).netloc.lower().removeprefix("www.")
+                if dom:
+                    gap = session.scalar(
+                        select(ProviderGap).where(
+                            ProviderGap.domain == dom, ProviderGap.status == "open"
+                        )
+                    )
+                    if gap:
+                        gap.status = "resolved"
+                        gap.last_seen_at = now
             results.append(
                 {
                     "watch_item_id": snap.id,
                     "listing_id": target_listing.id,
                     "deal_score": ev.deal_score,
+                    "deal_matched": deal_matched,
                     "will_notify": notify,
                     "reason": notify_reason,
                 }
@@ -684,7 +730,8 @@ async def ingest_external_listing(
         alerts_sent += 1
 
     return {
-        "matched_watches": len(results),
+        "matched_watches": deal_matches_count,
+        "recorded_observations": observations_count,
         "alerts_sent": alerts_sent,
         "results": results,
     }

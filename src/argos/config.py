@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     enable_costco_browser: bool = True
     facebook_city_slug: str = "dallas"
     facebook_storage_state_path: str = ""
+    chromium_cdp_url: str = ""
 
     # Runtime role split: "all" (dev/single-container), "web" (UI/API/SSE), "worker" (scrapers/research/telegram)
     argos_role: str = "all"

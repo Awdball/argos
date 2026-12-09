@@ -21,7 +21,7 @@ from argos.providers.browser_utils import (
     fetch_html_curl_cffi,
     get_async_playwright,
     is_browser_available,
-    launch_stealth_chromium,
+    stealth_browser_session,
 )
 from argos.providers.link_resolver import (
     clean_retailer_url,
@@ -265,7 +265,7 @@ class UniversalRetailProvider(BaseProvider):
         trusted = watch_item.trusted_retailers or []
         trusted_map: Dict[str, dict] = {}
         for tr in trusted:
-            dom = (tr.get("domain") or "").lower().lstrip("www.")
+            dom = (tr.get("domain") or "").lower().removeprefix("www.")
             if dom:
                 trusted_map[dom] = tr
 
@@ -448,69 +448,70 @@ class UniversalRetailProvider(BaseProvider):
                             if listing:
                                 listings_by_url[listing.url] = listing
 
-            # Step 3b: Headless Chromium fallback for JS-rendered trusted shops (non-WAF-blocked).
+            # Step 3b: Browser fallback (uses remote chromium-webtop CDP if configured, else headless Chromium).
+            has_cdp = bool(settings.chromium_cdp_url.strip())
             js_candidates = [
                 c
                 for c in needs_exa_fetch
                 if c["url"] not in listings_by_url
                 and c["domain"] in trusted_map
                 and not is_intermediary_domain(c["domain"])
-                and "403" not in blocked_reasons.get(c["url"], "")
-                and "429" not in blocked_reasons.get(c["url"], "")
+                and (has_cdp or ("403" not in blocked_reasons.get(c["url"], "") and "429" not in blocked_reasons.get(c["url"], "")))
             ][:3]
             if js_candidates and is_browser_available():
                 try:
                     async_pw, using_patchright = get_async_playwright()
                     async with BROWSER_LOCK, async_pw() as p:
-                        browser = await launch_stealth_chromium(p)
-                        try:
+                        async with stealth_browser_session(p, cdp_url=settings.chromium_cdp_url) as (browser, _is_remote):
                             ctx = await browser.new_context(
                                 viewport={"width": 1440, "height": 900},
                                 timezone_id="America/Chicago",
                                 locale="en-US",
                                 user_agent=_USER_AGENT,
                             )
-                            if not using_patchright:
-                                await ctx.add_init_script(
-                                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-                                )
-                            page = await ctx.new_page()
-                            for cand in js_candidates:
-                                url = cand["url"]
-                                try:
-                                    resp = await page.goto(url, wait_until="domcontentloaded", timeout=18000)
-                                    await asyncio.sleep(2.5)
-                                    if resp and resp.status >= 400:
-                                        continue
-                                    html_body = await page.content()
-                                    if parse_stock_page(html_body, url).in_stock is False:
-                                        continue
-                                    meta = extract_product_metadata(html_body)
-                                    price = meta["price"] if meta else None
-                                    title = (meta.get("title") if meta else "") or await page.title()
-                                    if price is None:
-                                        body_txt = await page.evaluate(
-                                            "() => document.body ? document.body.innerText.slice(0, 3000) : ''"
-                                        )
-                                        price = extract_price_from_text(
-                                            body_txt, baseline_usd=watch_item.retail_baseline_usd
-                                        )
-                                    if price is not None:
-                                        listing = await _build_validated_listing(
-                                            url,
-                                            (title or cand.get("title") or watch_item.name)[:250],
-                                            price,
-                                            "new",
-                                            cand.get("snippet", ""),
-                                            image_url=meta.get("image_url", "") if meta else "",
-                                            page_html=html_body,
-                                        )
-                                        if listing:
-                                            listings_by_url[listing.url] = listing
-                                except Exception as exc:
-                                    logger.debug("UniversalRetail Chromium fallback failed for %s: %s", url, exc)
-                        finally:
-                            await browser.close()
+                            try:
+                                if not using_patchright:
+                                    await ctx.add_init_script(
+                                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                                    )
+                                page = await ctx.new_page()
+                                for cand in js_candidates:
+                                    url = cand["url"]
+                                    try:
+                                        resp = await page.goto(url, wait_until="domcontentloaded", timeout=18000)
+                                        await asyncio.sleep(2.5)
+                                        if resp and resp.status >= 400:
+                                            continue
+                                        html_body = await page.content()
+                                        if parse_stock_page(html_body, url).in_stock is False:
+                                            continue
+                                        meta = extract_product_metadata(html_body)
+                                        price = meta["price"] if meta else None
+                                        title = (meta.get("title") if meta else "") or await page.title()
+                                        if price is None:
+                                            body_txt = await page.evaluate(
+                                                "() => document.body ? document.body.innerText.slice(0, 3000) : ''"
+                                            )
+                                            price = extract_price_from_text(
+                                                body_txt, baseline_usd=watch_item.retail_baseline_usd
+                                            )
+                                        if price is not None:
+                                            listing = await _build_validated_listing(
+                                                url,
+                                                (title or cand.get("title") or watch_item.name)[:250],
+                                                price,
+                                                "new",
+                                                cand.get("snippet", ""),
+                                                image_url=meta.get("image_url", "") if meta else "",
+                                                page_html=html_body,
+                                            )
+                                            if listing:
+                                                listings_by_url[listing.url] = listing
+                                                blocked_reasons.pop(url, None)
+                                    except Exception as exc:
+                                        logger.debug("UniversalRetail Chromium fallback failed for %s: %s", url, exc)
+                            finally:
+                                await ctx.close()
                 except Exception as exc:
                     logger.debug("UniversalRetail Chromium launcher skipped: %s", exc)
 

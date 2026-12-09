@@ -182,7 +182,7 @@ def _fallback_research_plan(
     seen_dom: set[str] = set()
     for h in retail_hits:
         u = h.get("url", "")
-        dom = urlparse(u).netloc.lower().lstrip("www.")
+        dom = urlparse(u).netloc.lower().removeprefix("www.")
         if (
             dom
             and dom not in seen_dom
@@ -894,7 +894,7 @@ async def induct_item(
         for tr in trusted_retailers:
             if not isinstance(tr, dict):
                 continue
-            dom = str(tr.get("domain") or "").lower().lstrip("www.")
+            dom = str(tr.get("domain") or "").lower().removeprefix("www.")
             if tr.get("uncommon") and dom and not any(dom.endswith(c) for c in _COVERED_DOMAINS):
                 upsert_provider_gap(
                     session=session,

@@ -1,10 +1,13 @@
 """Shared browser concurrency guard, Patchright stealth launcher, and curl_cffi helpers."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import importlib.util
+import logging
 import shutil
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
+logger = logging.getLogger(__name__)
 BROWSER_LOCK = asyncio.Lock()
 
 
@@ -39,6 +42,27 @@ async def launch_stealth_chromium(p: Any) -> Any:
             "--disable-dev-shm-usage",
         ],
     )
+
+
+@asynccontextmanager
+async def stealth_browser_session(
+    p: Any, cdp_url: str = ""
+) -> AsyncIterator[tuple[Any, bool]]:
+    """Yield (browser, is_remote_cdp), preferring chromium-webtop CDP when configured."""
+    target_cdp = (cdp_url or "").strip()
+    if target_cdp:
+        try:
+            browser = await p.chromium.connect_over_cdp(target_cdp, timeout=8000)
+            yield browser, True
+            return
+        except Exception as exc:
+            logger.warning("Remote CDP %s unavailable (%s); falling back to local Chromium", target_cdp, exc)
+
+    browser = await launch_stealth_chromium(p)
+    try:
+        yield browser, False
+    finally:
+        await browser.close()
 
 
 async def fetch_html_curl_cffi(url: str, timeout: float = 12.0) -> Optional[tuple[int, str]]:

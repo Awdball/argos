@@ -21,7 +21,7 @@ from argos.providers.browser_utils import (
     fetch_html_curl_cffi,
     get_async_playwright,
     is_browser_available,
-    launch_stealth_chromium,
+    stealth_browser_session,
 )
 from argos.providers.registry import register_provider
 
@@ -305,36 +305,36 @@ def parse_stock_page(raw_html: str, url: str = "") -> StockPageStatus:
     return StockPageStatus(None, "availability_indeterminate", title, price_usd, image_url)
 
 
-async def _fetch_stock_page_chromium(target: str) -> tuple[Optional[int], str]:
-    """Render a client-side SPA product URL in stealth Chromium and return (status, html)."""
+async def _fetch_stock_page_chromium(target: str, cdp_url: str = "") -> tuple[Optional[int], str]:
+    """Render a client-side SPA product URL in stealth Chromium (or webtop CDP) and return (status, html)."""
     if not is_browser_available():
         return None, ""
     async_pw, using_patchright = get_async_playwright()
     async with BROWSER_LOCK, async_pw() as p:
-        browser = await launch_stealth_chromium(p)
-        try:
+        async with stealth_browser_session(p, cdp_url=cdp_url) as (browser, _is_remote):
             ctx = await browser.new_context(
                 viewport={"width": 1440, "height": 900},
                 timezone_id="America/Chicago",
                 locale="en-US",
             )
-            if not using_patchright:
-                await ctx.add_init_script(
-                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-                )
-            page = await ctx.new_page()
-            resp = await page.goto(target, wait_until="domcontentloaded", timeout=20000)
-            status = resp.status if resp else None
-            if status in (404, 410):
-                return status, ""
             try:
-                await page.wait_for_load_state("networkidle", timeout=4500)
-            except Exception:
-                await asyncio.sleep(2.5)
-            html_body = await page.content()
-            return status, html_body or ""
-        finally:
-            await browser.close()
+                if not using_patchright:
+                    await ctx.add_init_script(
+                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                    )
+                page = await ctx.new_page()
+                resp = await page.goto(target, wait_until="domcontentloaded", timeout=20000)
+                status = resp.status if resp else None
+                if status in (404, 410):
+                    return status, ""
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=4500)
+                except Exception:
+                    await asyncio.sleep(2.5)
+                html_body = await page.content()
+                return status, html_body or ""
+            finally:
+                await ctx.close()
 
 
 async def fetch_stock_page(url: str, settings: Settings) -> tuple[Optional[StockPageStatus], Optional[str]]:
@@ -376,7 +376,11 @@ async def fetch_stock_page(url: str, settings: Settings) -> tuple[Optional[Stock
     # Fallback: client-side SPA hydration (static HTML had no stock indicator, or HTTP was blocked)
     if is_browser_available():
         try:
-            br_status, br_html = await _fetch_stock_page_chromium(target)
+            br_status, br_html = await (
+                _fetch_stock_page_chromium(target, cdp_url=settings.chromium_cdp_url)
+                if settings.chromium_cdp_url.strip()
+                else _fetch_stock_page_chromium(target)
+            )
             if br_status in (404, 410):
                 return None, f"HTTP {br_status} (chromium)"
             if br_html:

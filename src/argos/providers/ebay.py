@@ -34,6 +34,7 @@ class EbayProvider(BaseProvider):
     def __init__(self) -> None:
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
+        self._warned_sandbox: bool = False
 
     def is_configured(self, settings: Settings) -> bool:
         return bool(settings.ebay_client_id.strip() and settings.ebay_client_secret.strip())
@@ -74,6 +75,12 @@ class EbayProvider(BaseProvider):
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:
         if not self.is_configured(settings):
             return ProviderResult(listings=[], api_calls=0)
+        if self._is_sandbox(settings) and not self._warned_sandbox:
+            self._warned_sandbox = True
+            logger.warning(
+                "eBay provider is configured with SANDBOX credentials (-SBX-); "
+                "live eBay secondhand listings require Production EBAY_CLIENT_ID / EBAY_CLIENT_SECRET."
+            )
 
         queries = (watch_item.search_queries or [watch_item.name])[:3]
         seen: Dict[str, RawListing] = {}
