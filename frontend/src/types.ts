@@ -119,6 +119,7 @@ export interface WatchItemView {
   wishlist_notes: string;
   pinned_url?: string;
   variant_specs?: VariantSpecs;
+  north_america_only?: boolean;
   shared_viewer_ids: number[];
   induction_summary: string;
   image_url: string;

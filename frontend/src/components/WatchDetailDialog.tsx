@@ -31,6 +31,7 @@ export function WatchDetailDialog({
   const [newTarget, setNewTarget] = useState("");
   const [usedTarget, setUsedTarget] = useState("");
   const [radius, setRadius] = useState("20");
+  const [northAmericaOnly, setNorthAmericaOnly] = useState(true);
   const [watchUrl, setWatchUrl] = useState("");
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [vis, setVis] = useState<WishlistVisibility>("private");
@@ -50,6 +51,7 @@ export function WatchDetailDialog({
     setNewTarget(item.new_deal_target_usd ? String(item.new_deal_target_usd) : "");
     setUsedTarget(item.used_deal_target_usd ? String(item.used_deal_target_usd) : "");
     setRadius(String(item.radius_miles || 20));
+    setNorthAmericaOnly(item.north_america_only !== false);
     setWatchUrl(item.watch_url || "");
     setIsWishlisted(Boolean(item.is_wishlisted));
     setVis(item.wishlist_visibility || "private");
@@ -87,6 +89,7 @@ export function WatchDetailDialog({
           new_deal_target_usd: newTarget ? Number(newTarget) : null,
           used_deal_target_usd: usedTarget ? Number(usedTarget) : null,
           radius_miles: radius ? Number(radius) : 20,
+          north_america_only: northAmericaOnly,
           watch_url: watchUrl.trim(),
           is_wishlisted: isWishlisted,
           wishlist_visibility: vis,
@@ -347,6 +350,11 @@ export function WatchDetailDialog({
                   </strong>
                   <span className="num" style={{ fontWeight: 700 }}>
                     {formatMoney(lst.landed_cost_usd)}
+                    {lst.shipping_usd > 0 ? (
+                      <span style={{ fontSize: "0.75rem", fontWeight: 400, color: "var(--text-muted)", marginLeft: "0.3rem" }}>
+                        (+{formatMoney(lst.shipping_usd)} ship)
+                      </span>
+                    ) : null}
                   </span>
                 </div>
                 <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
@@ -391,6 +399,18 @@ export function WatchDetailDialog({
               </div>
             </div>
           )}
+
+          <label
+            className="checkbox-row"
+            title="Restrict eBay searches to US, Canada, and Mexico sellers to avoid overseas shipping delays and customs; uncheck to allow worldwide listings."
+          >
+            <input
+              type="checkbox"
+              checked={northAmericaOnly}
+              onChange={(e) => setNorthAmericaOnly(e.target.checked)}
+            />
+            North America only (US / CA / MX) on eBay
+          </label>
 
           <label className="checkbox-row">
             <input

@@ -195,6 +195,7 @@ class InductRequest(BaseModel):
     wishlist_notes: str = ""
     pinned_url: str = ""
     variant_specs: Dict[str, Any] = Field(default_factory=dict)
+    north_america_only: bool = True
     shared_viewer_ids: List[int] = Field(default_factory=list)
     override_payload: Optional[Dict[str, Any]] = None
 
@@ -244,6 +245,7 @@ class WatchPatchRequest(BaseModel):
     wishlist_notes: Optional[str] = None
     pinned_url: Optional[str] = None
     variant_specs: Optional[Dict[str, Any]] = None
+    north_america_only: Optional[bool] = None
     shared_viewer_ids: Optional[List[int]] = None
 
 
@@ -344,6 +346,7 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
+        "north_america_only": bool(getattr(item, "north_america_only", True)),
         "shared_viewer_ids": sorted(
             s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
         ),
@@ -1513,6 +1516,7 @@ def create_app(
                 assert item is not None
                 if req.radius_miles is not None:
                     item.radius_miles = int(req.radius_miles)
+                item.north_america_only = bool(req.north_america_only)
                 if req.shared_viewer_ids:
                     set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
                 session.flush()
@@ -1543,6 +1547,7 @@ def create_app(
             assert item is not None
             if req.radius_miles is not None:
                 item.radius_miles = int(req.radius_miles)
+            item.north_america_only = bool(req.north_america_only)
             if req.shared_viewer_ids:
                 set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
             session.flush()

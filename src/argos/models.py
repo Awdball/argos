@@ -193,6 +193,8 @@ class WatchItem(Base):
     wishlist_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     pinned_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
     variant_specs: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    # Only accept marketplace listings located in the US, Canada, or Mexico (eBay itemLocation).
+    north_america_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     induction_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)

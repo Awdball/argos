@@ -93,6 +93,10 @@ def ensure_schema_migrations(engine: Engine) -> None:
         statements.append(f"ALTER TABLE watch_items ADD COLUMN variant_specs {json_type} NOT NULL DEFAULT '{{}}'")
 
     bool_true = "TRUE" if engine.dialect.name == "postgresql" else "1"
+    if "north_america_only" not in cols:
+        statements.append(
+            f"ALTER TABLE watch_items ADD COLUMN north_america_only BOOLEAN NOT NULL DEFAULT {bool_true}"
+        )
     if "users" in tables:
         ucols = {col["name"] for col in inspector.get_columns("users")}
         if "default_wishlist_visibility" not in ucols:

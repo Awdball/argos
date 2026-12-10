@@ -564,3 +564,176 @@ def test_stock_page_active_add_to_cart_beats_disclaimer_discontinued():
     """
     st = parse_stock_page(html, "https://electronics.sony.com/tv-video/televisions/all-tvs/p/k85xr90m2")
     assert st.in_stock is True
+
+
+@pytest.mark.asyncio
+async def test_ebay_shipping_context_cheapest_option_detail_fallback_and_north_america_filter(monkeypatch):
+    from argos.config import Settings
+    from argos.models import WatchItem
+    from argos.providers.ebay import EbayProvider
+
+    captured_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "/identity/v1/oauth2/token" in u:
+            return httpx.Response(200, json={"access_token": "tok123", "expires_in": 7200})
+        if "/buy/browse/v1/item_summary/search" in u:
+            captured_requests.append({
+                "filter": request.url.params.get("filter"),
+                "enduserctx": request.headers.get("X-EBAY-C-ENDUSERCTX"),
+            })
+            return httpx.Response(
+                200,
+                json={
+                    "itemSummaries": [
+                        {
+                            "itemId": "v1|111|0",
+                            "title": "Widget US Cheapest Ship",
+                            "price": {"value": "140.00"},
+                            "shippingOptions": [
+                                {"shippingCost": {"value": "85.00"}},
+                                {"shippingCost": {"value": "40.00"}},
+                            ],
+                            "itemLocation": {"city": "Dallas", "stateOrProvince": "TX", "country": "US"},
+                            "condition": "Used",
+                            "itemWebUrl": "https://www.ebay.com/itm/111",
+                        },
+                        {
+                            "itemId": "v1|222|0",
+                            "title": "Widget CA Unquoted Search Shipping",
+                            "price": {"value": "150.00"},
+                            "itemLocation": {"city": "Toronto", "stateOrProvince": "ON", "country": "CA"},
+                            "condition": "Used",
+                            "itemWebUrl": "https://www.ebay.com/itm/222",
+                        },
+                        {
+                            "itemId": "v1|333|0",
+                            "title": "Widget CN Overseas",
+                            "price": {"value": "110.00"},
+                            "shippingOptions": [{"shippingCost": {"value": "15.00"}}],
+                            "itemLocation": {"city": "Shenzhen", "country": "CN"},
+                            "condition": "Used",
+                            "itemWebUrl": "https://www.ebay.com/itm/333",
+                        },
+                    ]
+                },
+            )
+        if "/buy/browse/v1/item/v1%7C222%7C0" in u:
+            return httpx.Response(
+                200,
+                json={
+                    "itemId": "v1|222|0",
+                    "shippingOptions": [{"shippingCost": {"value": "35.00"}}],
+                },
+            )
+        return httpx.Response(404)
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "argos.providers.ebay.httpx.AsyncClient",
+        lambda *a, **kw: orig_client(*a, **{**kw, "transport": httpx.MockTransport(handler)}),
+    )
+
+    cfg = Settings(
+        database_url="sqlite:///:memory:",
+        ebay_client_id="ReedFieg-argos-PRD-abc",
+        ebay_client_secret="sec123",
+        home_postal="76227",
+    )
+    item_na = WatchItem(
+        id=90,
+        name="Widget",
+        raw_request="Widget",
+        search_queries=["Widget"],
+        used_deal_target_usd=200.0,
+        north_america_only=True,
+    )
+    res_na = await EbayProvider().search(item_na, cfg)
+    assert len(captured_requests) == 1
+    assert "itemLocationRegion:NORTH_AMERICA" in (captured_requests[0]["filter"] or "")
+    assert "zip%3D76227" in (captured_requests[0]["enduserctx"] or "")
+    by_id = {x.external_id: x for x in res_na.listings}
+    assert set(by_id.keys()) == {"v1|111|0", "v1|222|0"}
+    assert by_id["v1|111|0"].shipping_usd == 40.0
+    assert by_id["v1|222|0"].shipping_usd == 35.0
+    assert by_id["v1|222|0"].shipping_known is True
+
+    # Worldwide enabled: filter omitted and CN listing included
+    item_ww = WatchItem(
+        id=91,
+        name="Widget",
+        raw_request="Widget",
+        search_queries=["Widget"],
+        used_deal_target_usd=200.0,
+        north_america_only=False,
+    )
+    res_ww = await EbayProvider().search(item_ww, cfg)
+    assert "itemLocationRegion" not in (captured_requests[1]["filter"] or "")
+    assert "v1|333|0" in {x.external_id for x in res_ww.listings}
+
+
+def test_scoring_shipping_unknown_and_landed_breakdown():
+    from argos.config import Settings
+    from argos.models import WatchItem
+    from argos.providers.base import RawListing
+    from argos.scoring import evaluate_listing
+
+    cfg = Settings(database_url="sqlite:///:memory:")
+    item = WatchItem(
+        id=92,
+        name="Widget",
+        raw_request="Widget",
+        required_tokens=["widget"],
+        used_deal_target_usd=200.0,
+    )
+
+    # Unquoted shipping must NOT be treated as $0 free shipping
+    unknown_ship = RawListing(
+        provider="ebay",
+        external_id="u1",
+        url="https://www.ebay.com/itm/1",
+        title="Used Widget",
+        price_usd=120.0,
+        shipping_usd=0.0,
+        shipping_known=False,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_unk = evaluate_listing(unknown_ship, item, cfg)
+    assert ev_unk.passed is False
+    assert ev_unk.reason == "shipping_unknown"
+
+    # High shipping pushes landed cost over target
+    high_ship = RawListing(
+        provider="ebay",
+        external_id="u2",
+        url="https://www.ebay.com/itm/2",
+        title="Used Widget",
+        price_usd=150.0,
+        shipping_usd=100.0,
+        shipping_known=True,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_high = evaluate_listing(high_ship, item, cfg)
+    assert ev_high.passed is False
+    assert "above_target:$250.00>$200.00" in ev_high.reason
+
+    # Passing deal includes explicit item + shipping breakdown
+    ok_ship = RawListing(
+        provider="ebay",
+        external_id="u3",
+        url="https://www.ebay.com/itm/3",
+        title="Used Widget",
+        price_usd=140.0,
+        shipping_usd=40.0,
+        shipping_known=True,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_ok = evaluate_listing(ok_ship, item, cfg)
+    assert ev_ok.passed is True
+    assert ev_ok.landed_cost_usd == 180.0
+    assert "$140.00 + $40.00 ship" in ev_ok.reason
+

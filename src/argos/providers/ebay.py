@@ -3,7 +3,8 @@
 import base64
 import logging
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -85,27 +86,36 @@ class EbayProvider(BaseProvider):
         queries = (watch_item.search_queries or [watch_item.name])[:3]
         seen: Dict[str, RawListing] = {}
         calls = 0
+        na_only = bool(getattr(watch_item, "north_america_only", True))
+        headers_base = {
+            "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
+            # Ask eBay to quote CALCULATED shipping to the home ZIP instead of omitting it.
+            "X-EBAY-C-ENDUSERCTX": f"contextualLocation=country%3DUS%2Czip%3D{quote(settings.home_postal or '')}",
+        }
+        filters = ["buyingOptions:{FIXED_PRICE|AUCTION}"]
+        if na_only:
+            filters.append("itemLocationRegion:NORTH_AMERICA")
+        price_ceiling = _price_ceiling(watch_item)
+        detail_lookups = 0
 
         async with httpx.AsyncClient(timeout=15.0) as client:
             try:
                 token = await self._get_token(client, settings)
             except Exception as exc:
                 return ProviderResult(listings=[], error=f"eBay OAuth failed: {exc}", api_calls=1)
+            headers = {"Authorization": f"Bearer {token}", **headers_base}
 
             for q in queries:
                 calls += 1
                 try:
                     resp = await client.get(
                         f"{self._base_url(settings)}/buy/browse/v1/item_summary/search",
-                        headers={
-                            "Authorization": f"Bearer {token}",
-                            "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
-                        },
+                        headers=headers,
                         params={
                             "q": q,
                             "limit": 25,
                             "sort": "newlyListed",
-                            "filter": "buyingOptions:{FIXED_PRICE|AUCTION}",
+                            "filter": ",".join(filters),
                         },
                     )
                     resp.raise_for_status()
@@ -124,16 +134,30 @@ class EbayProvider(BaseProvider):
                     except (KeyError, TypeError, ValueError):
                         continue
 
-                    shipping = 0.0
-                    ship_opts = item.get("shippingOptions") or []
-                    if ship_opts:
-                        ship_cost = (ship_opts[0].get("shippingCost") or {}).get("value")
-                        try:
-                            shipping = float(ship_cost) if ship_cost is not None else 0.0
-                        except (TypeError, ValueError):
-                            shipping = 0.0
-
                     loc = item.get("itemLocation") or {}
+                    country = str(loc.get("country") or "").strip().upper()
+                    # Belt-and-braces: region filter is server-side, but drop strays client-side too.
+                    if na_only and country and country not in NORTH_AMERICA_COUNTRIES:
+                        continue
+
+                    shipping, shipping_known, ship_note = parse_shipping(item)
+                    if (
+                        not shipping_known
+                        and detail_lookups < _MAX_DETAIL_LOOKUPS
+                        and (price_ceiling is None or price <= price_ceiling)
+                    ):
+                        detail_lookups += 1
+                        calls += 1
+                        try:
+                            d = await client.get(
+                                f"{self._base_url(settings)}/buy/browse/v1/item/{quote(ext_id, safe='')}",
+                                headers=headers,
+                            )
+                            if d.status_code == 200:
+                                shipping, shipping_known, ship_note = parse_shipping(d.json())
+                        except Exception as exc:
+                            logger.debug("eBay getItem shipping lookup failed for %s: %s", ext_id, exc)
+
                     loc_text = ", ".join(
                         p for p in [loc.get("city"), loc.get("stateOrProvince"), loc.get("country")] if p
                     )
@@ -142,6 +166,9 @@ class EbayProvider(BaseProvider):
                     img = (item.get("thumbnailImages") or [{}])[0].get("imageUrl") or (
                         (item.get("image") or {}).get("imageUrl") or ""
                     )
+                    desc = item.get("shortDescription") or ""
+                    if ship_note:
+                        desc = f"{ship_note}. {desc}".strip()
 
                     seen[ext_id] = RawListing(
                         provider="ebay",
@@ -151,10 +178,55 @@ class EbayProvider(BaseProvider):
                         price_usd=price,
                         shipping_usd=shipping,
                         condition=cond,
-                        description=item.get("shortDescription") or "",
+                        description=desc,
                         location_text=loc_text,
                         image_url=img,
                         market_type=market_type,
+                        shipping_known=shipping_known,
+                        country=country,
                     )
 
         return ProviderResult(listings=list(seen.values()), api_calls=calls)
+
+
+NORTH_AMERICA_COUNTRIES = frozenset({"US", "CA", "MX"})
+_MAX_DETAIL_LOOKUPS = 6
+
+
+def _price_ceiling(watch_item: WatchItem) -> Optional[float]:
+    """Highest target that could still make a listing a deal (skip shipping lookups above it)."""
+    vals = [
+        v
+        for v in (
+            getattr(watch_item, "used_deal_target_usd", None),
+            getattr(watch_item, "new_deal_target_usd", None),
+        )
+        if v
+    ]
+    if vals:
+        return float(max(vals))
+    base = getattr(watch_item, "retail_baseline_usd", None)
+    return float(base) if base else None
+
+
+def parse_shipping(item: dict) -> Tuple[float, bool, str]:
+    """Return (cheapest_shipping_usd, shipping_known, note) from an eBay item/summary payload."""
+    opts = item.get("shippingOptions") or []
+    costs: list[float] = []
+    for opt in opts:
+        if not isinstance(opt, dict):
+            continue
+        val = (opt.get("shippingCost") or {}).get("value")
+        if val is None:
+            continue
+        try:
+            costs.append(float(val))
+        except (TypeError, ValueError):
+            continue
+    if costs:
+        cheapest = round(min(costs), 2)
+        return cheapest, True, ("Free shipping" if cheapest == 0 else f"Shipping ${cheapest:.2f}")
+    pickup = item.get("pickupOptions") or []
+    if not opts and pickup:
+        return 0.0, True, "Local pickup only"
+    return 0.0, False, "Shipping cost not quoted"

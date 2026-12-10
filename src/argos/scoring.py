@@ -211,6 +211,8 @@ def evaluate_listing(
     is_stock_watch = getattr(item, "watch_mode", "deal") == "in_stock" or raw.provider == "stock_page"
     if raw.price_usd is None and not is_stock_watch:
         return EvaluationResult(False, 0.0, 0.0, "missing_price")
+    if not getattr(raw, "shipping_known", True) and not is_stock_watch:
+        return EvaluationResult(False, float(raw.price_usd or 0.0), 0.0, "shipping_unknown")
 
     price = float(raw.price_usd or 0.0)
     shipping = float(raw.shipping_usd or 0.0)
@@ -332,6 +334,8 @@ def evaluate_listing(
         reason_parts.append(f"${landed:.0f} ({pct:.0f}% under ${effective_target:.0f} target)")
     else:
         reason_parts.append(f"${landed:.0f} landed")
+    if shipping > 0:
+        reason_parts.append(f"${price:.2f} + ${shipping:.2f} ship")
     if matched_bundle:
         reason_parts.append(f"includes {' + '.join(matched_bundle_names)}")
     if promo_note:

@@ -42,6 +42,10 @@ class RawListing:
     image_url: str = ""
     market_type: str = "secondhand"
     is_verified: bool = True
+    # False when the marketplace hid the shipping cost (e.g. eBay CALCULATED with no quote).
+    shipping_known: bool = True
+    # ISO-3166 alpha-2 seller/item location country when the provider exposes it (e.g. "US", "CN").
+    country: str = ""
 
 
 @dataclass
