@@ -29,7 +29,7 @@ _STRICT_VERIFY_PROVIDERS = frozenset({"slickdeals", "woot", "universal_retail"})
 _DEDICATED_STORE_PROVIDERS = frozenset(
     {"autozone", "homedepot", "holley_refurb", "salterracing", "bestbuy_browser", "costco_browser"}
 )
-_EXEMPT_PROVIDERS = frozenset({"stock_page", "craigslist", "ebay", "facebook_browser", "reddit_classifieds"})
+_EXEMPT_PROVIDERS = frozenset({"stock_page", "craigslist", "ebay", "facebook_browser"})
 
 _DEAD_PAGE_MARKERS = (
     "<title>404",
@@ -127,7 +127,16 @@ async def verify_deal_at_vendor(
     if raw.provider in _EXEMPT_PROVIDERS or getattr(watch_item, "watch_mode", "deal") == "in_stock":
         return True, eval_res.reason, eval_res
 
-    strict_required = (raw.provider in _STRICT_VERIFY_PROVIDERS) or (not getattr(raw, "is_verified", True))
+    if raw.provider == "reddit_classifieds" and raw.market_type == "secondhand":
+        dom = domain_of(raw.url or "")
+        if dom == "reddit.com" or dom.endswith(".reddit.com"):
+            return True, eval_res.reason, eval_res
+
+    strict_required = (
+        (raw.provider in _STRICT_VERIFY_PROVIDERS)
+        or (raw.provider == "reddit_classifieds")
+        or (not getattr(raw, "is_verified", True))
+    )
 
     target_url = (raw.url or "").strip()
     if not target_url.startswith(("http://", "https://")):
@@ -176,7 +185,7 @@ async def verify_deal_at_vendor(
         return True, eval_res.reason, eval_res
 
     claimed_price = float(raw.price_usd or 0.0)
-    if raw.provider == "slickdeals" and claimed_price > 0 and vendor_price > claimed_price * 1.15:
+    if raw.provider in ("slickdeals", "reddit_classifieds") and claimed_price > 0 and vendor_price > claimed_price * 1.15:
         raw.is_verified = False
         reason = f"vendor_price_mismatch:${vendor_price:.2f}_vs_claimed_${claimed_price:.2f}"
         return False, reason, EvaluationResult(False, vendor_price + float(raw.shipping_usd or 0.0), 0.0, reason)

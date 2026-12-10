@@ -126,6 +126,7 @@ async def test_parallel_mcp_429_trips_cooldown(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reddit_classifieds_falls_back_to_pullpush_on_403(monkeypatch):
+    import time
     rc._REDDIT_DIRECT_COOLDOWN_UNTIL = 0.0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -138,6 +139,7 @@ async def test_reddit_classifieds_falls_back_to_pullpush_on_403(monkeypatch):
                     "data": [
                         {
                             "id": "pp123",
+                            "created_utc": time.time() - 3600,
                             "title": "[USA-TX][H] NVIDIA RTX 3060 12GB [W] $220 PayPal",
                             "selftext": "Great condition",
                             "permalink": "/r/hardwareswap/comments/pp123/rtx_3060/",
@@ -159,4 +161,159 @@ async def test_reddit_classifieds_falls_back_to_pullpush_on_403(monkeypatch):
     assert len(res.listings) == 1
     assert res.listings[0].price_usd == 220.0
     assert res.listings[0].location_text == "r/hardwareswap"
+    rc._REDDIT_DIRECT_COOLDOWN_UNTIL = 0.0
+
+
+def test_reddit_rejects_stale_archived_sold_and_strikethrough():
+    import time
+    now = time.time()
+    payload = {
+        "data": [
+            # 2017 thread (like 7j2uum): too old
+            {
+                "id": "old2017",
+                "created_utc": 1512998801,
+                "title": "[UPS] CyberPower CP1500PFCLCD - $119.99",
+                "selftext": "",
+                "permalink": "/r/buildapcsales/comments/7j2uum/ups/",
+                "subreddit": "buildapcsales",
+                "url": "https://www.bhphotovideo.com/c/product/981759-REG/cyberpower.html",
+            },
+            # Archived
+            {
+                "id": "arch1",
+                "created_utc": now - 3600,
+                "archived": True,
+                "title": "[H] CP1500PFCLCD [W] $120",
+                "selftext": "Clean",
+                "permalink": "/r/hardwareswap/comments/arch1/ups/",
+                "subreddit": "hardwareswap",
+            },
+            # Sold flair
+            {
+                "id": "soldflair",
+                "created_utc": now - 3600,
+                "link_flair_text": "Closed",
+                "title": "[H] CP1500PFCLCD [W] $120",
+                "selftext": "Clean",
+                "permalink": "/r/hardwareswap/comments/soldflair/ups/",
+                "subreddit": "hardwareswap",
+            },
+            # Strikethrough price only
+            {
+                "id": "strike1",
+                "created_utc": now - 3600,
+                "title": "[H] CP1500PFCLCD [W] PayPal",
+                "selftext": "~~$120 shipped~~ sold to u/buyer",
+                "permalink": "/r/hardwareswap/comments/strike1/ups/",
+                "subreddit": "hardwareswap",
+            },
+            # Marked NSFW / OOS on retail deal sub
+            {
+                "id": "oosdeal",
+                "created_utc": now - 1800,
+                "over_18": True,
+                "title": "[UPS] CyberPower CP1500PFCLCD - $119.99",
+                "selftext": "",
+                "permalink": "/r/buildapcsales/comments/oosdeal/ups/",
+                "subreddit": "buildapcsales",
+                "url": "https://www.bhphotovideo.com/c/product/981759-REG/cyberpower.html",
+            },
+            # Fresh retail deal post with external URL -> emitted as unverified retail for vendor verification
+            {
+                "id": "freshdeal",
+                "created_utc": now - 1800,
+                "title": "[UPS] CyberPower CP1500PFCLCD - $139.99",
+                "selftext": "",
+                "permalink": "/r/buildapcsales/comments/freshdeal/ups/",
+                "subreddit": "buildapcsales",
+                "is_self": False,
+                "url": "https://www.bhphotovideo.com/c/product/981759-REG/cyberpower.html",
+            },
+        ]
+    }
+    parsed = rc.parse_pullpush_json(payload, now_ts=now, require_timestamp=True)
+    assert len(parsed) == 1
+    assert parsed[0].external_id == "freshdeal"
+    assert parsed[0].market_type == "retail"
+    assert parsed[0].condition == "new"
+    assert parsed[0].is_verified is False
+    assert parsed[0].url == "https://www.bhphotovideo.com/c/product/981759-REG/cyberpower.html"
+
+
+@pytest.mark.asyncio
+async def test_reddit_search_web_fallback_rejects_old_post_and_verifies_retail_link(monkeypatch):
+    from argos.providers.vendor_verifier import verify_deal_at_vendor
+    from argos.scoring import EvaluationResult
+
+    rc._REDDIT_DIRECT_COOLDOWN_UNTIL = 1e12
+
+    async def fake_search_web(query, settings, max_results=6):
+        return [
+            {
+                "url": "https://www.reddit.com/r/buildapcsales/comments/7j2uum/ups_cyberpower_cp1500pfclcd/",
+                "title": "[UPS] CyberPower CP1500PFCLCD - $119.99",
+                "snippet": "CyberPower $119.99",
+            }
+        ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.pullpush.io" in url and "ids=7j2uum" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "7j2uum",
+                            "created_utc": 1512998801,
+                            "title": "[UPS] CyberPower CP1500PFCLCD - $119.99",
+                            "permalink": "/r/buildapcsales/comments/7j2uum/ups/",
+                            "subreddit": "buildapcsales",
+                            "url": "https://www.bhphotovideo.com/c/product/981759-REG/cyberpower.html",
+                        }
+                    ]
+                },
+            )
+        if "api.pullpush.io" in url:
+            return httpx.Response(200, json={"data": []})
+        if "vendor.example.com" in url:
+            return httpx.Response(404, text="404 Not Found")
+        return httpx.Response(404)
+
+    monkeypatch.setattr(rc, "search_web", fake_search_web)
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "argos.providers.reddit_classifieds.httpx.AsyncClient",
+        lambda *a, **kw: orig_client(*a, **{**kw, "transport": httpx.MockTransport(handler)}),
+    )
+
+    item = WatchItem(id=7, name="CyberPower CP1500PFCLCD", raw_request="CP1500PFCLCD", search_queries=["CP1500PFCLCD"])
+    res = await rc.RedditClassifiedsProvider().search(
+        item, Settings(database_url="sqlite:///:memory:", searxng_url="http://searxng:8080")
+    )
+    assert res.listings == []  # 2017 thread rejected!
+
+    # And a retail link from reddit_classifieds MUST pass vendor_verifier before alerting
+    from argos.providers.base import RawListing
+    retail_raw = RawListing(
+        provider="reddit_classifieds",
+        external_id="rdeal1",
+        url="https://vendor.example.com/cp1500pfclcd",
+        title="CyberPower CP1500PFCLCD",
+        price_usd=119.99,
+        condition="new",
+        market_type="retail",
+        is_verified=False,
+    )
+    async with orig_client(transport=httpx.MockTransport(handler)) as c:
+        ok, reason, _ev = await verify_deal_at_vendor(
+            retail_raw,
+            item,
+            EvaluationResult(True, 119.99, 80.0, "$120"),
+            Settings(database_url="sqlite:///:memory:"),
+            client=c,
+        )
+    assert ok is False
+    assert "vendor_dead_page" in reason
     rc._REDDIT_DIRECT_COOLDOWN_UNTIL = 0.0
