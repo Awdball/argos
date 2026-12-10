@@ -2,12 +2,13 @@
 
 import asyncio
 import hashlib
+import html as html_lib
 import importlib.util
 import json
 import logging
 import re
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -56,7 +57,38 @@ _PRODUCT_SITE_HINTS = {
     "summitracing.com": "summitracing.com/parts",
     "homedepot.com": "homedepot.com/p",
     "autozone.com": "autozone.com/p",
+    "jegs.com": "jegs.com/i",
+    "borlainduction.com": "borlainduction.com/product",
+    "holley.com": "holley.com/products",
+    "microcenter.com": "microcenter.com/product",
 }
+
+_PRODUCT_PATH_HINTS = ("/p/", "/i/", "/parts/", "/product/", "/shop/", "/dp/", "/inline-skates/")
+_CATEGORY_PATH_HINTS = ("/c/", "/t/", "/category/", "/product-category/", "/kit-category/", "/search")
+
+
+def _trusted_entry_for_domain(
+    dom: str, trusted_map: Dict[str, dict]
+) -> Optional[Tuple[str, dict]]:
+    """Return matching (trusted_domain, entry) for exact domain or parent domain."""
+    if not dom:
+        return None
+    if dom in trusted_map:
+        return dom, trusted_map[dom]
+    for tdom, entry in trusted_map.items():
+        if dom.endswith("." + tdom):
+            return tdom, entry
+    return None
+
+
+def _url_priority_key(url: str) -> int:
+    """Rank likely product detail pages ahead of category/search pages."""
+    path = urlparse(url).path.lower()
+    if any(seg in path for seg in _PRODUCT_PATH_HINTS):
+        return 0
+    if any(seg in path for seg in _CATEGORY_PATH_HINTS):
+        return 2
+    return 1
 
 _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -160,16 +192,93 @@ def _walk_jsonld_products(obj: Any) -> List[dict]:
             found.append(obj)
         if "@graph" in obj:
             found.extend(_walk_jsonld_products(obj["@graph"]))
+        if "hasVariant" in obj:
+            found.extend(_walk_jsonld_products(obj["hasVariant"]))
     return found
 
 
+def _extract_dom_title(soup: BeautifulSoup) -> str:
+    tag = soup.find("meta", attrs={"property": "og:title"}) or soup.find("title")
+    raw = (
+        tag.get("content")
+        if tag and tag.has_attr("content")
+        else (tag.get_text(" ", strip=True) if tag else "")
+    )
+    return html_lib.unescape(str(raw or "")).strip()
+
+
+def _enrich_product_title(ld_name: str, dom_title: str) -> str:
+    """Include fuller page title when JSON-LD name is just a short SKU/model code."""
+    clean_ld = html_lib.unescape(str(ld_name or "")).strip()
+    if not clean_ld:
+        return dom_title
+    if dom_title and len(clean_ld.split()) <= 2 and len(dom_title) > len(clean_ld) + 6:
+        if clean_ld.lower() in dom_title.lower():
+            return dom_title[:250]
+        return f"{dom_title} ({clean_ld})"[:250]
+    return clean_ld[:250]
+
+
+def _extract_offer_price(off: dict) -> Optional[float]:
+    price = _safe_float(off.get("price") or off.get("lowPrice"))
+    if price and price > 1.0:
+        return price
+    spec = off.get("priceSpecification")
+    specs = spec if isinstance(spec, list) else ([spec] if isinstance(spec, dict) else [])
+    for s in specs:
+        if isinstance(s, dict):
+            sp = _safe_float(s.get("price") or s.get("minPrice"))
+            if sp and sp > 1.0:
+                return sp
+    return None
+
+
+def _extract_scoped_dom_price(soup: BeautifulSoup) -> Optional[float]:
+    """Extract primary product price from scoped ecommerce containers (Magento/Woo/etc.)."""
+    scope = (
+        soup.select_one(".product-info-main")
+        or soup.select_one(".summary.entry-summary")
+        or soup.select_one(".product-essential")
+        or soup.select_one(".variation-atc")
+        or soup.select_one("[itemtype*='schema.org/Product']")
+        or soup.select_one("main")
+        or soup
+    )
+    cleaned = BeautifulSoup(str(scope), "html.parser")
+    for junk in cleaned.select(".old-price, del, .related-products, .productCarousel, [class*='related'], [class*='upsell']"):
+        junk.decompose()
+
+    selectors = (
+        ".webprice.main-price[data-price]",
+        "[data-price-type='finalPrice']",
+        "p.price span.woocommerce-Price-amount",
+        "span.price > span.woocommerce-Price-amount",
+        "[itemprop='price']",
+        "[data-price-amount]",
+        ".special-price .price",
+        ".price-box .price",
+    )
+    for sel in selectors:
+        for el in cleaned.select(sel):
+            for attr in ("data-price", "data-price-amount", "content"):
+                val = _safe_float(el.get(attr))
+                if val and 1.0 < val < 100000:
+                    return round(val, 2)
+            txt = el.get_text(" ", strip=True)
+            val = _safe_float(txt)
+            if val and 1.0 < val < 100000:
+                return round(val, 2)
+    return None
+
+
 def extract_product_metadata(html: str) -> Optional[dict]:
-    """Extract price, condition, and title from Product JSON-LD or meta tags."""
+    """Extract price, condition, and title from Product JSON-LD, meta tags, or scoped DOM."""
     try:
         soup = BeautifulSoup(html, "lxml")
     except Exception:
         soup = BeautifulSoup(html, "html.parser")
 
+    dom_title = _extract_dom_title(soup)
     saw_oos_offer = False
     for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
         raw = script.string or script.get_text() or ""
@@ -193,7 +302,7 @@ def extract_product_metadata(html: str) -> Optional[dict]:
                 if any(tok in avail for tok in ("outofstock", "soldout", "discontinued")):
                     saw_oos_offer = True
                     continue
-                price = _safe_float(off.get("price") or off.get("lowPrice"))
+                price = _extract_offer_price(off)
                 if price and price > 1.0:
                     cond_raw = str(off.get("itemCondition") or "").lower()
                     cond = (
@@ -212,7 +321,7 @@ def extract_product_metadata(html: str) -> Optional[dict]:
                         img = img.get("url", "")
                     return {
                         "price": price,
-                        "title": (prod.get("name") or "").strip(),
+                        "title": _enrich_product_title(prod.get("name") or "", dom_title),
                         "condition": cond,
                         "image_url": str(img or ""),
                     }
@@ -229,18 +338,21 @@ def extract_product_metadata(html: str) -> Optional[dict]:
         if tag and tag.get("content"):
             price = _safe_float(tag["content"])
             if price and price > 1.0:
-                title_tag = soup.find("meta", attrs={"property": "og:title"}) or soup.find("title")
-                title = (
-                    title_tag.get("content")
-                    if title_tag and title_tag.has_attr("content")
-                    else (title_tag.get_text(" ", strip=True) if title_tag else "")
-                )
                 return {
                     "price": price,
-                    "title": (title or "").strip(),
+                    "title": dom_title,
                     "condition": "new",
                     "image_url": "",
                 }
+
+    dom_price = _extract_scoped_dom_price(soup)
+    if dom_price is not None and dom_title:
+        return {
+            "price": dom_price,
+            "title": dom_title,
+            "condition": "new",
+            "image_url": "",
+        }
     return None
 
 
@@ -302,13 +414,18 @@ class UniversalRetailProvider(BaseProvider):
 
         # Per-domain targeted fallback for trusted retailers crowded out by OR queries.
         if trusted_map and queries:
-            missing_domains = [d for d in trusted_map if d not in seen_domains]
+            missing_domains = [
+                d for d in trusted_map if not any(sd == d or sd.endswith("." + d) for sd in seen_domains)
+            ]
             for dom in missing_domains[:8]:
                 calls += 1
                 site_target = _PRODUCT_SITE_HINTS.get(dom, dom)
                 _collect_hits(
                     await search_web(f"site:{site_target} {queries[0]}", settings, max_results=2)
                 )
+
+        # Fetch likely product detail pages ahead of category/landing URLs.
+        candidate_urls.sort(key=lambda c: _url_priority_key(c["url"]))
 
         listings_by_url: Dict[str, RawListing] = {}
         needs_exa_fetch: List[dict] = []
@@ -339,7 +456,8 @@ class UniversalRetailProvider(BaseProvider):
                     dom_local = _domain_of(final_url)
                 else:
                     final_url = clean_retailer_url(raw_url)
-                loc = location_override or (trusted_map.get(dom_local) or {}).get("name") or dom_local
+                trusted_match = _trusted_entry_for_domain(dom_local, trusted_map)
+                loc = location_override or (trusted_match[1].get("name") if trusted_match else None) or dom_local
                 ext_id = hashlib.sha1(final_url.encode("utf-8")).hexdigest()[:20]
                 return RawListing(
                     provider="universal_retail",
@@ -454,7 +572,7 @@ class UniversalRetailProvider(BaseProvider):
                 c
                 for c in needs_exa_fetch
                 if c["url"] not in listings_by_url
-                and c["domain"] in trusted_map
+                and _trusted_entry_for_domain(c["domain"], trusted_map) is not None
                 and not is_intermediary_domain(c["domain"])
                 and (has_cdp or ("403" not in blocked_reasons.get(c["url"], "") and "429" not in blocked_reasons.get(c["url"], "")))
             ][:3]
@@ -518,7 +636,11 @@ class UniversalRetailProvider(BaseProvider):
             # Step 3c: Price-targeted snippet search (`$`) for remaining unresolved trusted domains.
             if trusted_map and queries:
                 resolved_domains = {_domain_of(u) for u in listings_by_url}
-                unresolved_trusted = [d for d in trusted_map if d not in resolved_domains]
+                unresolved_trusted = [
+                    d
+                    for d in trusted_map
+                    if not any(rd == d or rd.endswith("." + d) for rd in resolved_domains)
+                ]
                 for dom in unresolved_trusted[:4]:
                     calls += 1
                     site_target = _PRODUCT_SITE_HINTS.get(dom, dom)
@@ -568,20 +690,25 @@ class UniversalRetailProvider(BaseProvider):
                         listings_by_url.setdefault(listing.url, listing)
 
         # Step 5: Only record gaps for trusted retailers where ALL resolution methods failed.
+        resolved_domains = {_domain_of(u) for u in listings_by_url}
         gaps: Dict[str, dict] = {}
         for cand in candidate_urls:
             url = cand["url"]
             dom = cand["domain"]
+            trusted_match = _trusted_entry_for_domain(dom, trusted_map)
             if (
                 clean_retailer_url(url) in listings_by_url
                 or url in listings_by_url
-                or dom not in trusted_map
+                or trusted_match is None
                 or is_intermediary_domain(dom)
             ):
                 continue
-            retailer_name = (trusted_map.get(dom) or {}).get("name") or dom
-            gaps[dom] = {
-                "domain": dom,
+            trusted_dom, trusted_entry = trusted_match
+            if any(rd == trusted_dom or rd.endswith("." + trusted_dom) for rd in resolved_domains):
+                continue
+            retailer_name = trusted_entry.get("name") or trusted_dom
+            gaps[trusted_dom] = {
+                "domain": trusted_dom,
                 "retailer_name": retailer_name,
                 "recommended_by": "universal_retail_crawl",
                 "reason": blocked_reasons.get(url)

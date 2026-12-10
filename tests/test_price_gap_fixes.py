@@ -317,3 +317,237 @@ async def test_reddit_search_web_fallback_rejects_old_post_and_verifies_retail_l
     assert ok is False
     assert "vendor_dead_page" in reason
     rc._REDDIT_DIRECT_COOLDOWN_UNTIL = 0.0
+
+
+def test_extract_product_metadata_product_group_sku_enrichment_and_dom_fallbacks():
+    from argos.providers.universal_retail import extract_product_metadata
+
+    # 1. Schema.org ProductGroup with hasVariant offers (leaf.arcteryx.com pattern)
+    pg_html = """
+    <html><head><title>Atom LT Jacket Gen 2.1 Men's</title>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org/",
+      "@type": "ProductGroup",
+      "name": "Atom LT Jacket Gen 2.1 Men's",
+      "hasVariant": [{
+        "@type": "Product",
+        "sku": "X000006850",
+        "offers": {"@type": "Offer", "price": "328", "availability": "https://schema.org/InStock"}
+      }]
+    }
+    </script></head><body></body></html>
+    """
+    pg_meta = extract_product_metadata(pg_html)
+    assert pg_meta is not None
+    assert pg_meta["price"] == 328.0
+    assert "Atom LT" in pg_meta["title"]
+
+    # 2. Short SKU JSON-LD name enriched from <title> (electronics.sony.com pattern)
+    sony_html = """
+    <html><head>
+    <title>Sony BRAVIA 9 II 85" Class True RGB 4K HDR Google TV | K85XR90M2 | Sony Electronics</title>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Product", "name": "K85XR90M2",
+     "offers": {"@type": "Offer", "price": 6499.99}}
+    </script></head><body></body></html>
+    """
+    sony_meta = extract_product_metadata(sony_html)
+    assert sony_meta is not None
+    assert sony_meta["price"] == 6499.99
+    assert "Sony BRAVIA 9 II" in sony_meta["title"]
+
+    # 3. Scoped WooCommerce DOM fallback ignoring $0.00 mini-cart in header
+    woo_html = """
+    <html><head><title>V8 Kit, Ford 302, Weber TB - Borla Induction</title></head><body>
+    <header><span class="woocommerce-Price-amount">$ 0.00</span></header>
+    <div class="summary entry-summary">
+      <p class="price"><span class="woocommerce-Price-amount">&#36;&nbsp;6,520.00</span></p>
+    </div></body></html>
+    """
+    woo_meta = extract_product_metadata(woo_html)
+    assert woo_meta is not None
+    assert woo_meta["price"] == 6520.0
+
+    # 4. Holley .webprice.main-price[data-price] DOM fallback
+    holley_html = """
+    <html><head><title>Holley 97-436 Power Steering Pump Relocation Kit</title></head><body>
+    <div class="variation-atc">
+      <div class="webprice main-price" data-price="129.55" content="129.55">$129.55</div>
+    </div></body></html>
+    """
+    holley_meta = extract_product_metadata(holley_html)
+    assert holley_meta is not None
+    assert holley_meta["price"] == 129.55
+
+
+@pytest.mark.asyncio
+async def test_universal_retail_skips_gaps_when_domain_resolves_and_handles_subdomains(monkeypatch):
+    from argos.config import Settings
+    from argos.models import WatchItem
+    from argos.providers.universal_retail import UniversalRetailProvider
+
+    async def fake_search_web(q, settings, max_results=6):
+        if "sony" in q.lower():
+            return [
+                {"url": "https://electronics.sony.com/t/televisions", "title": "TVs", "snippet": ""},
+                {
+                    "url": "https://electronics.sony.com/tv-video/televisions/all-tvs/p/k85xr90m2",
+                    "title": "Sony BRAVIA 9 II",
+                    "snippet": "Flagship TV",
+                },
+            ]
+        return [
+            {
+                "url": "https://leaf.arcteryx.com/us/en/shop/mens/atom-lt-hoody-gen-2-1",
+                "title": "Atom LT Hoody Gen 2.1",
+                "snippet": "",
+            }
+        ]
+
+    monkeypatch.setattr("argos.providers.universal_retail.search_web", fake_search_web)
+
+    async def fake_exa(urls):
+        return {}
+
+    monkeypatch.setattr("argos.providers.universal_retail.fetch_urls_exa", fake_exa)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "/t/televisions" in u:
+            return httpx.Response(200, text="<html><title>TVs</title><body>No price here</body></html>")
+        if "/p/k85xr90m2" in u:
+            return httpx.Response(
+                200,
+                text=(
+                    '<html><head><title>Sony BRAVIA 9 II 85 | K85XR90M2</title>'
+                    '<script type="application/ld+json">'
+                    '{"@type":"Product","name":"K85XR90M2","offers":{"@type":"Offer","price":6499.99}}'
+                    '</script></head><body>In stock</body></html>'
+                ),
+            )
+        return httpx.Response(
+            200,
+            text=(
+                '<html><head><title>Atom LT Hoody Gen 2.1</title>'
+                '<script type="application/ld+json">'
+                '{"@type":"ProductGroup","name":"Atom LT Hoody Gen 2.1","hasVariant":[{"@type":"Product","offers":{"@type":"Offer","price":328}}]}'
+                '</script></head><body>Add to cart</body></html>'
+            ),
+        )
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "argos.providers.universal_retail.httpx.AsyncClient",
+        lambda *a, **kw: orig_client(*a, **{**kw, "transport": httpx.MockTransport(handler)}),
+    )
+
+    sony_item = WatchItem(
+        id=53,
+        name='Sony BRAVIA 9 II 85"',
+        raw_request='Sony BRAVIA 9 II 85"',
+        search_queries=['Sony BRAVIA 9 II 85"'],
+        trusted_retailers=[{"name": "Sony Electronics", "domain": "electronics.sony.com"}],
+    )
+    res_sony = await UniversalRetailProvider().search(sony_item, Settings(database_url="sqlite:///:memory:"))
+    assert len(res_sony.listings) == 1
+    assert res_sony.listings[0].price_usd == 6499.99
+    assert res_sony.gaps == []
+
+    arc_item = WatchItem(
+        id=41,
+        name="Arc'teryx Pro Atom LT Hoody Gen 2.1",
+        raw_request="Arc'teryx Atom LT",
+        search_queries=["Arc'teryx Atom Gen 2.1"],
+        trusted_retailers=[{"name": "Arc'teryx", "domain": "arcteryx.com"}],
+    )
+    res_arc = await UniversalRetailProvider().search(arc_item, Settings(database_url="sqlite:///:memory:"))
+    assert len(res_arc.listings) == 1
+    assert res_arc.listings[0].location_text == "Arc'teryx"
+    assert res_arc.gaps == []
+
+
+def test_scoring_allows_looking_for_in_retail_and_companion_rolls_up_subdomains():
+    from argos.companion import build_item_companion_view
+    from argos.config import Settings
+    from argos.models import Listing, PriceBenchmark, WatchItem
+    from argos.providers.base import RawListing
+    from argos.scoring import evaluate_listing
+
+    item = WatchItem(
+        id=49,
+        name="FR Skates SL Seven",
+        raw_request="FR Skates SL Seven",
+        required_tokens=["fr", "sl seven"],
+        new_deal_target_usd=380.0,
+        retail_baseline_usd=450.0,
+        trusted_retailers=[{"name": "Arc'teryx", "domain": "arcteryx.com"}],
+    )
+    retail_raw = RawListing(
+        provider="universal_retail",
+        external_id="fr1",
+        url="https://frskates.com/en/inline-skates/135-fr-sl-seven.html",
+        title="FR - SL SEVEN - GREY & BLUE",
+        description="Designed for skaters looking for freestyle precision.",
+        price_usd=300.0,
+        condition="new",
+        market_type="retail",
+    )
+    ev_retail = evaluate_listing(retail_raw, item, Settings(database_url="sqlite:///:memory:"))
+    assert ev_retail.passed is True
+
+    wtb_raw = RawListing(
+        provider="craigslist",
+        external_id="cl1",
+        url="https://chicago.craigslist.org/skates/1",
+        title="Looking for FR SL Seven skates",
+        price_usd=200.0,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_wtb = evaluate_listing(wtb_raw, item, Settings(database_url="sqlite:///:memory:"))
+    assert ev_wtb.passed is False
+    assert ev_wtb.reason == "universal_negative:looking for"
+
+    arc_item = WatchItem(
+        id=41,
+        name="Arc'teryx Pro Atom LT Hoody Gen 2.1",
+        raw_request="Arc'teryx Atom",
+        new_deal_target_usd=270.0,
+        retail_baseline_usd=300.0,
+        trusted_retailers=[{"name": "Arc'teryx", "domain": "arcteryx.com"}],
+    )
+    arc_item.listings = [
+        Listing(
+            id=1,
+            watch_item_id=41,
+            provider="universal_retail",
+            external_id="a1",
+            url="https://leaf.arcteryx.com/us/en/shop/mens/atom-lt-jacket-gen-2-1",
+            title="Atom LT Gen 2.1",
+            price_usd=328.0,
+            shipping_usd=0.0,
+            landed_cost_usd=328.0,
+            condition="new",
+            deal_reason="above_target",
+            state="ignored",
+        )
+    ]
+    arc_item.benchmarks = [
+        PriceBenchmark(
+            id=1,
+            watch_item_id=41,
+            source="msrp_induction",
+            market_type="new",
+            price_usd=300.0,
+            url="https://arcteryx.com/us/en/shop/mens/atom",
+            title="Atom",
+        )
+    ]
+    view = build_item_companion_view(arc_item, {}, Settings(database_url="sqlite:///:memory:"))
+    arc_rows = [r for r in view["retailer_matrix"] if "arcteryx" in r["domain"]]
+    assert len(arc_rows) == 1
+    assert arc_rows[0]["domain"] == "arcteryx.com"
+    assert arc_rows[0]["status"] == "live_price"
+    assert arc_rows[0]["price_usd"] == 328.0
+

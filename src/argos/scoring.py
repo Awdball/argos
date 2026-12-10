@@ -15,12 +15,15 @@ from argos.providers.link_resolver import domain_of
 
 logger = logging.getLogger(__name__)
 
-_UNIVERSAL_NEGATIVE_TERMS = (
+_CLASSIFIED_WTB_TERMS = (
     "wtb",
     "want to buy",
     "wanted:",
     "looking for",
     "iso ",
+)
+
+_UNIVERSAL_NEGATIVE_TERMS = (
     "box only",
     "empty box",
     "manual only",
@@ -246,6 +249,11 @@ def evaluate_listing(
     if raw.provider != "stock_page":
         url_slug = re.sub(r"[-_/]+", " ", urlparse(raw.url or "").path).lower()
         hay = f"{title} {raw.description or ''} {url_slug}".lower()
+
+        if (raw.market_type or "").lower() != "retail":
+            for term in _CLASSIFIED_WTB_TERMS:
+                if _contains_term(hay, term):
+                    return EvaluationResult(False, landed, 0.0, f"universal_negative:{term.strip()}")
 
         for term in _UNIVERSAL_NEGATIVE_TERMS:
             if _contains_term(hay, term):

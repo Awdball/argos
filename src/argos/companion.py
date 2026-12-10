@@ -107,6 +107,15 @@ def build_item_companion_view(
         if tu.startswith(("https://", "http://")) and not is_non_retail_source_url(tu):
             tr_url_by_domain[td] = tu
 
+    def _canonical_domain(raw_dom: str) -> str:
+        clean = raw_dom.lower().removeprefix("www.")
+        if clean in tr_name_by_domain:
+            return clean
+        for tdom in tr_name_by_domain:
+            if clean.endswith("." + tdom):
+                return tdom
+        return clean
+
     retail_by_domain: Dict[str, Dict[str, Any]] = {}
     for lst in item.listings:
         if lst.provider not in _RETAIL_PROVIDERS and lst.condition != "new":
@@ -115,7 +124,7 @@ def build_item_companion_view(
             continue
         if is_non_retail_source_url(lst.url or ""):
             continue
-        dom = _domain_of(lst.url) or lst.provider
+        dom = _canonical_domain(_domain_of(lst.url) or lst.provider)
         if is_non_retail_source_url(dom):
             continue
         cur = retail_by_domain.get(dom)
@@ -147,7 +156,7 @@ def build_item_companion_view(
             continue
         if is_non_retail_source_url(b.url or b.source or ""):
             continue
-        dom = _domain_of(b.url) or b.source.lower().removeprefix("www.")
+        dom = _canonical_domain(_domain_of(b.url) or b.source.lower().removeprefix("www."))
         if not dom or is_non_retail_source_url(dom):
             continue
         raw_src = (b.source or "").strip()
@@ -325,7 +334,7 @@ def build_item_companion_view(
             continue
         if is_non_retail_source_url(b.url or b.source or ""):
             continue
-        dom = _domain_of(b.url) or b.source.lower().removeprefix("www.")
+        dom = _canonical_domain(_domain_of(b.url) or b.source.lower().removeprefix("www."))
         if not dom or is_non_retail_source_url(dom):
             continue
         raw_src = (b.source or "").strip()
