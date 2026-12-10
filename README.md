@@ -21,7 +21,7 @@ docker run -d --name argos \
 
 - [What Argos Does](#what-argos-does)
 - [Architecture](#architecture)
-- [Local LLM (Ollama) vs. Deterministic Responsibilities](#local-llm-ollama-vs-deterministic-responsibilities)
+- [Responsibility Split: Scripted vs. Local AI vs. Frontier Models](#responsibility-split-scripted-vs-local-ai-vs-frontier-models)
 - [How It Works Under the Hood](#how-it-works-under-the-hood)
 - [Watch Modes: Deal Hunter vs. In-Stock Monitor](#watch-modes-deal-hunter-vs-in-stock-monitor)
 - [Family Accounts & Per-User Locales](#family-accounts--per-user-locales)
@@ -90,28 +90,15 @@ flowchart LR
 
 ---
 
-## Local LLM (`Ollama`) vs. Deterministic Responsibilities
+## Responsibility Split: Scripted vs. Local AI vs. Frontier Models
 
-Argos is designed so **background monitoring never stalls if your local LLM is busy or offline**. Only two narrow cognitive steps in `deal` mode call Ollama (`OLLAMA_BASE_URL` / `OLLAMA_MODEL`, default `qwen3.8:27b`), and both have deterministic fallbacks:
+Argos separates **24/7 scripted execution**, **local GPU inference (`Ollama`)**, and **frontier model engineering** so normal price/stock monitoring never blocks on an LLM and never incurs frontier API costs per scan:
 
-### Handled by Local LLM (`Ollama`)
-
-| Task | Module & Function | Why LLM Is Used | Fallback If Ollama Is Offline / Slow |
+| Tier | Runtime / Trigger | What Runs Here | Failure / Fallback Behavior |
 | :--- | :--- | :--- | :--- |
-| **1. Staged Item Induction** | `inductor.py` -> `_stage1`..`_stage4` + `chat_json()` | Validates canonical model/SKU, classifies sector, synthesizes `search_queries`, `required_tokens` (`a\|b` synonyms), `negative_keywords`, `bundle_components`, MSRP/new/used targets, and sector-verified `trusted_retailers`. | Falls back to `_fallback_research_plan()` (regex tokenization + median price calculation) — or skips Ollama entirely when `override_payload` is supplied or `watch_mode="in_stock"`. |
-| **2. Optional Deal Sanity Vet** | `scoring.py` -> `vet_deal_with_ai()` (`15s` timeout) | Last-mile check on `deal` candidates that passed hard filters (and rejects unverified >55% steep MSRP outliers if LLM times out). | Normal deals fail open (`True`) on timeout; steep outliers (>55% below baseline) require explicit AI confirmation. Skipped for `stock_page` / `in_stock` watches. |
-
-*(Outside Argos's core Python process, **Hermes Agent** runs scheduled `argos-gap-resolver` sweeps via `GET /api/provider-gaps`, `POST /api/ingest`, and `POST /api/hermes/activity`.)*
-
-### Handled Deterministically (Zero LLM Required)
-
-| Subsystem | Module(s) | What It Does Without an LLM |
-| :--- | :--- | :--- |
-| **All 14 Providers & Direct Stock Polling** | `scheduler.py`, `providers/*.py` | Runs `stock_page`, Craigslist, eBay, Patchright browsers, AutoZone, Home Depot, Holley Refurb, Salter Racing, Reddit Classifieds, Slickdeals, Woot, and Universal Retail. |
-| **Hard Filtering, Bundle Math & Scoring** | `scoring.py`, `geo.py` | Computes `landed_cost_usd = price + shipping`, rejects scam/junk/expired/OOS listings, enforces `required_tokens` and `negative_keywords`, adds `bundle_components` allowances, and checks Haversine distance against `radius_miles`. |
-| **Dedup, Quiesce & Stock Re-Alerting** | `models.py`, `scoring.py`, `scheduler.py` | Deduplicates on `(watch_item_id, provider, external_id)`, manages all `quiesced_*` and `out_of_stock` state transitions, and re-alerts on `>= 10%` drops or restocks. |
-| **Product Image Fetching & Caching** | `image_fetcher.py` | Probes non-rejected retail URLs, SearXNG image search, and `ddgs`, scores candidates by title/URL match, blocks spam domains, verifies image bytes (`<= 1 MB`), and generates category SVGs. |
-| **Telegram Bot & Companion Web UI** | `telegram_bot.py`, `companion.py`, `api.py`, `static/*` | Handles `/add`, `/stock`, `/check`, `/reinduct`, `/digest`, inline Quiesce callbacks, multi-user login/tokens, `historical_best_retail`, `target_gap`, `hermes_activities` log, and the 5-theme dashboard. |
+| **1. Scripted & Deterministic** | Always-on (`argos-worker` 60s tick + Hermes 4h cron `/opt/data/scripts/run_all_retail_scrapers.py`) | • All 14 built-in providers (`stock_page`, `ebay` + ZIP shipping + `NORTH_AMERICA`, `craigslist`, `reddit_classifieds` + freshness/sold checks, `universal_retail`, `bestbuy`/`costco`/`facebook_browser`, etc.)<br>• Vendor-link verification (`vendor_verifier.py`) before alerting<br>• Deterministic scoring (`scoring.py`): `landed_cost_usd = price + shipping`, `shipping_unknown` rejection, `required_tokens`, `negative_keywords`, `variant_specs`, geo-radius, bundle math<br>• Listing dedup, quiesce/re-alert state machine, image caching, Telegram alerts, React UI<br>• Bespoke Hermes stealth scripts (`bhphoto.py`, `microcenter.py`, `supershops.py`, etc.) posting via `/api/ingest` | Runs 100% offline from LLMs. Anti-bot blocks (`403`/`429`/`503`) or unparsed storefronts are logged to `provider_gaps` without crashing scans. |
+| **2. Local AI (`Ollama`)** | On-demand per new watch or qualifying deal (`OLLAMA_BASE_URL`, default `qwen3.8:27b`) | • **Staged Watch Induction (`inductor.py`):** Validates canonical SKU/model, picks sector/trusted retailers, generates `search_queries`, `required_tokens`, `negative_keywords`, `variant_specs`, and target baselines.<br>• **Deal Sanity Vet (`scoring.py` -> `vet_deal_with_ai()`, `15s` timeout):** Checks qualifying `deal` candidates (especially steep `>55%` below-MSRP outliers) to catch wrong-model/accessory false positives. | • Induction falls back to `_fallback_research_plan()` (or skips Ollama if `override_payload` or `watch_mode="in_stock"`).<br>• Normal deals fail open (`True`) if Ollama times out; steep `>55%` MSRP outliers require explicit confirmation so bad scrapes don't alert. |
+| **3. Frontier Models (Hermes / Antigravity)** | Out-of-band / event-driven (`argos-gap-resolver` cron or interactive user sessions) | • **Escalated `provider_gaps` Triage:** Investigates `open` gaps to classify genuine `waf_blocked` / B2B-gated sites vs. solvable storefronts.<br>• **Bespoke Scraper Authoring:** Reverse-engineers storefront JSON/DOM state and writes standalone deterministic Python scripts under `/opt/data/scripts/` (run thereafter by cron with zero AI).<br>• **Parser & Policy Evolution:** Fixes edge-case false positives, updates `universal_retail.py` / `scoring.py` rules, and adds regression tests. | Never in the per-watch polling path. If no frontier session runs, all existing watches and scripted scrapers continue operating normally. |
 
 ---
 

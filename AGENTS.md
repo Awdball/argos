@@ -127,3 +127,11 @@ To add a new marketplace or retailer plugin:
 * **Authentication, Invites & Email-Free Recovery (`src/argos/auth.py`):** Admin-issued invite tokens (`/invite/<token>`) let friends/family register with username/password + ZIP code and receive 8 one-time hashed recovery codes (`POST /api/auth/recover`). Admins can also issue single-use 15-minute password reset links (`/reset/<token>`). Set `ARGOS_REQUIRE_AUTH=true` in production deployments behind Cloudflare Zero Trust Access.
 * **Wishlists & Anti-Spoiler Claims:** `WatchItem` supports `is_wishlisted`, `wishlist_visibility` (`private`, `circle`, `selected_users`, `all_users`), `WishlistShare`, `WatchItemShare`, and `WishlistClaim`. **Critical invariant:** claim status (`is_claimed`, `"Already claimed"`) is strictly omitted from all owner endpoints (`/api/items`, `/api/dashboard`, `mine` wishlist) and third-party buyers never see the claimer's identity.
 * **Cross-Browser WebExtension (`extension/`):** MV3 clipper (`extension/build.py`) generates Chrome, Firefox, and Safari bundles posting directly to `POST /api/extension/clip`.
+
+---
+
+## 8. Execution Tiers: Scripted vs. Local AI vs. Frontier Models
+
+* **Scripted / Deterministic (Always-On):** `argos-worker` scheduler (`scheduler.py`), all 14 built-in providers (including `ebay` shipping + `NORTH_AMERICA`, `stock_page`, `reddit_classifieds`, `universal_retail`, `vendor_verifier`), `scoring.py` hard rules, and Hermes cron scripts (`/opt/data/scripts/run_all_retail_scrapers.py`) execute with zero LLM calls.
+* **Local AI (`Ollama`):** Used only for `induct_item()` / `reinduct_item()` (`inductor.py`, fallback `_fallback_research_plan()`) and `vet_deal_with_ai()` (`scoring.py`, 15s timeout; normal deals fail open, `>55%` steep outliers require explicit pass).
+* **Frontier Models (Hermes / Antigravity):** Out-of-band only — diagnosing escalated `provider_gaps`, authoring standalone `/opt/data/scripts/*.py` scrapers, and updating Argos parsers/tests. Never in the per-scan runtime loop.
