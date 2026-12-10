@@ -551,3 +551,16 @@ def test_scoring_allows_looking_for_in_retail_and_companion_rolls_up_subdomains(
     assert arc_rows[0]["status"] == "live_price"
     assert arc_rows[0]["price_usd"] == 328.0
 
+
+def test_stock_page_active_add_to_cart_beats_disclaimer_discontinued():
+    from argos.providers.stock_page import parse_stock_page
+
+    html = """
+    <html><body><main>
+      <h1>Sony BRAVIA 9 II 85"</h1>
+      <button type="button">ADD TO CART</button>
+      <p class="legal">Third-party services may be changed, interrupted, or discontinued at any time.</p>
+    </main></body></html>
+    """
+    st = parse_stock_page(html, "https://electronics.sony.com/tv-video/televisions/all-tvs/p/k85xr90m2")
+    assert st.in_stock is True

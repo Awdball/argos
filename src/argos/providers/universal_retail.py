@@ -430,6 +430,7 @@ class UniversalRetailProvider(BaseProvider):
         listings_by_url: Dict[str, RawListing] = {}
         needs_exa_fetch: List[dict] = []
         blocked_reasons: Dict[str, str] = {}
+        oos_domains: set[str] = set()
 
         async with httpx.AsyncClient(
             timeout=10.0,
@@ -482,6 +483,7 @@ class UniversalRetailProvider(BaseProvider):
                     resp = await client.get(url)
                     if resp.status_code == 200:
                         if parse_stock_page(resp.text, url).in_stock is False:
+                            oos_domains.add(dom)
                             continue
                         meta = extract_product_metadata(resp.text)
                         if meta:
@@ -506,6 +508,7 @@ class UniversalRetailProvider(BaseProvider):
                         if cffi_res and cffi_res[0] == 200:
                             if parse_stock_page(cffi_res[1], url).in_stock is False:
                                 blocked_reasons.pop(url, None)
+                                oos_domains.add(dom)
                                 continue
                             meta = extract_product_metadata(cffi_res[1])
                             if meta:
@@ -704,7 +707,8 @@ class UniversalRetailProvider(BaseProvider):
             ):
                 continue
             trusted_dom, trusted_entry = trusted_match
-            if any(rd == trusted_dom or rd.endswith("." + trusted_dom) for rd in resolved_domains):
+            handled_doms = resolved_domains | oos_domains
+            if any(rd == trusted_dom or rd.endswith("." + trusted_dom) for rd in handled_doms):
                 continue
             retailer_name = trusted_entry.get("name") or trusted_dom
             gaps[trusted_dom] = {

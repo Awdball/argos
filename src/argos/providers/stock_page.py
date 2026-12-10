@@ -284,7 +284,7 @@ def parse_stock_page(raw_html: str, url: str = "") -> StockPageStatus:
 
         box_text = box_copy.get_text(" ", strip=True).lower()
         for tok in _OOS_TOKENS:
-            if tok in box_text:
+            if tok != "discontinued" and tok in box_text:
                 return StockPageStatus(False, f"Product block contains '{tok}'", title, price_usd, image_url)
 
         for btn in box_copy.find_all(["button", "input"]):
@@ -301,6 +301,9 @@ def parse_stock_page(raw_html: str, url: str = "") -> StockPageStatus:
                         )
                     return StockPageStatus(False, "Add-to-cart button disabled", title, price_usd, image_url)
                 return StockPageStatus(True, f"Active '{btext}' button in main product block", title, price_usd, image_url)
+
+        if "discontinued" in box_text:
+            return StockPageStatus(False, "Product block contains 'discontinued'", title, price_usd, image_url)
 
     return StockPageStatus(None, "availability_indeterminate", title, price_usd, image_url)
 
