@@ -172,6 +172,32 @@ export async function handleRequest(request, env) {
     });
   }
 
+  // eBay Marketplace Account Deletion / Closure notification verification & webhook
+  if (path === "/ebay/account-deletion") {
+    if (request.method === "GET") {
+      const challengeCode = String(url.searchParams.get("challenge_code") || "").trim();
+      const verificationToken = String(env.EBAY_MADN_VERIFICATION_TOKEN || "").trim();
+      if (!challengeCode || !verificationToken) {
+        return new Response(JSON.stringify({ error: "Missing challenge_code or verification token" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...SECURITY_HEADERS },
+        });
+      }
+      const endpoint = String(env.EBAY_MADN_ENDPOINT || `${url.origin}${path}`).trim();
+      const challengeResponse = await sha256Hex(`${challengeCode}${verificationToken}${endpoint}`);
+      return new Response(JSON.stringify({ challengeResponse }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...SECURITY_HEADERS },
+      });
+    }
+    if (request.method === "POST") {
+      return new Response(JSON.stringify({ status: "acknowledged" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...SECURITY_HEADERS },
+      });
+    }
+  }
+
   // Authenticated snapshot management routes called only by Argos backend
   if (path.startsWith("/api/snapshot/")) {
     if (!(await authorizeBearer(request, env))) {

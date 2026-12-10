@@ -142,3 +142,27 @@ test("PUT snapshot, render public page with safe escaping, and handle anonymous 
   );
   assert.equal(goneRes.status, 404);
 });
+
+test("eBay Marketplace Account Deletion GET challenge and POST webhook", async () => {
+  const { createHash } = await import("node:crypto");
+  const verToken = "argos_ebay_madn_verify_token_1234567890abcd";
+  const endpoint = "https://argos-wishlists.awdball.workers.dev/ebay/account-deletion";
+  const env = { ...makeEnv(), EBAY_MADN_VERIFICATION_TOKEN: verToken };
+  const challenge = "test-challenge-code-xyz";
+  const expected = createHash("sha256")
+    .update(`${challenge}${verToken}${endpoint}`)
+    .digest("hex");
+
+  const getRes = await handleRequest(
+    new Request(`${endpoint}?challenge_code=${challenge}`),
+    env
+  );
+  assert.equal(getRes.status, 200);
+  assert.deepEqual(await getRes.json(), { challengeResponse: expected });
+
+  const postRes = await handleRequest(
+    new Request(endpoint, { method: "POST", body: JSON.stringify({ metadata: { topic: "MARKETPLACE_ACCOUNT_DELETION" } }) }),
+    env
+  );
+  assert.equal(postRes.status, 200);
+});
