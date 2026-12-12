@@ -684,16 +684,18 @@ async def induct_item(
 
     mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
     clean_watch_url = (watch_url or "").strip()
-    if mode == "in_stock" and not clean_watch_url and raw_request.strip().startswith(("http://", "https://")):
+    raw_is_url = raw_request.strip().startswith(("http://", "https://"))
+    if mode == "in_stock" and not clean_watch_url and raw_is_url:
         clean_watch_url = raw_request.strip()
     initial_stock_state = "unknown"
+    url_only_stock_mode = mode == "in_stock" and bool(clean_watch_url) and raw_is_url
+    user_target = _to_float(max_price_usd)
 
-    if override_payload is None and mode == "in_stock":
+    if override_payload is None and url_only_stock_mode:
         parsed, fetch_err = await fetch_stock_page(clean_watch_url, eff_settings)
         dom = urlparse(clean_watch_url).netloc.lower().removeprefix("www.")
         resolved_name = (
             (custom_name or "").strip()
-            or (raw_request.strip() if not raw_request.strip().startswith(("http://", "https://")) else "")
             or (parsed.title if parsed and parsed.title else "")
             or _slug_title_from_url(clean_watch_url)
         )[:255]
@@ -714,9 +716,9 @@ async def induct_item(
             "negative_keywords": [],
             "bundle_components": [],
             "retail_baseline_usd": parsed.price_usd if parsed and parsed.price_usd else None,
-            "new_deal_target_usd": None,
-            "used_deal_target_usd": None,
-            "deal_likelihood": f"Direct URL in-stock monitor ({dom or 'retailer'}) — alerts on restock regardless of price; initial state: {initial_stock_state}",
+            "new_deal_target_usd": user_target if user_target and user_target > 0 else None,
+            "used_deal_target_usd": user_target if user_target and user_target > 0 else None,
+            "deal_likelihood": f"Direct URL in-stock monitor ({dom or 'retailer'}) — alerts on restock{' up to $' + f'{user_target:,.2f}' if user_target else ' regardless of price'}; initial state: {initial_stock_state}",
             "trusted_retailers": [{"name": dom, "domain": dom, "url": clean_watch_url}] if dom else [],
             "active_providers": ["stock_page"],
             "induction_summary": f"Monitoring {clean_watch_url} for availability transitions (out-of-stock to orderable). Observed: {status_note}.",
@@ -725,16 +727,23 @@ async def induct_item(
         }
         msrp_source_url = clean_watch_url
     elif override_payload is None:
-        user_target = _to_float(max_price_usd)
-        val_info, val_hits = await _stage1_validate_product(raw_request, eff_settings)
-        canonical_name = val_info["canonical_name"]
+        seed_parsed = None
+        if clean_watch_url:
+            seed_parsed, _ = await fetch_stock_page(clean_watch_url, eff_settings)
+            if seed_parsed and seed_parsed.in_stock is True:
+                initial_stock_state = "in_stock"
+            elif seed_parsed and seed_parsed.in_stock is False:
+                initial_stock_state = "out_of_stock"
+        research_input = (custom_name or "").strip() or raw_request
+        val_info, val_hits = await _stage1_validate_product(research_input, eff_settings)
+        canonical_name = (custom_name or "").strip() or val_info["canonical_name"]
         part_number = val_info["part_number"]
         sector = await _stage2_classify_sector(canonical_name, val_hits, eff_settings)
         plan, retail_hits, used_hits, cl_samples, msrp_source_url = await _stage3_research_msrp_and_targets(
             canonical_name,
             part_number,
             sector,
-            raw_request,
+            research_input,
             eff_settings,
             user_target_usd=user_target,
         )
@@ -743,8 +752,22 @@ async def induct_item(
         )
         plan["name"] = canonical_name
         plan["category"] = sector
+        if clean_watch_url:
+            w_dom = urlparse(clean_watch_url).netloc.lower().removeprefix("www.")
+            if w_dom and not any((t.get("domain") or "").lower().removeprefix("www.") == w_dom for t in trusted_candidates):
+                trusted_candidates.insert(0, {"name": w_dom, "domain": w_dom, "url": clean_watch_url})
         plan["trusted_retailers"] = trusted_candidates
-        if user_target is not None and user_target > 0:
+        if mode == "in_stock":
+            # In Availability mode, alert on any in-stock match unless user supplied a max price cap.
+            cap = user_target if (user_target is not None and user_target > 0) else None
+            plan["new_deal_target_usd"] = cap
+            plan["used_deal_target_usd"] = cap
+            cap_note = f"up to ${cap:,.2f}" if cap is not None else "at any price"
+            plan["induction_summary"] = (
+                f"Availability Hunt across retailers & marketplaces ({cap_note}). "
+                f"{str(plan.get('induction_summary') or '').strip()}"
+            ).strip()
+        elif user_target is not None and user_target > 0:
             plan["new_deal_target_usd"] = user_target
             cur_used = _to_float(plan.get("used_deal_target_usd"))
             if cur_used is None or cur_used > user_target:
@@ -753,6 +776,9 @@ async def induct_item(
             override_note = f"Honoring your ${user_target:,.2f} target price preference."
             if override_note not in base_sum:
                 plan["induction_summary"] = f"{override_note} {base_sum}".strip()
+        if seed_parsed and seed_parsed.image_url:
+            plan.setdefault("_retail_image_urls", [])
+            plan["_retail_image_urls"].insert(0, seed_parsed.image_url)
         if msrp_source_url and msrp_source_url not in str(plan.get("induction_summary") or ""):
             plan["induction_summary"] = (
                 f"{plan.get('induction_summary', '').strip()} (MSRP ref: {msrp_source_url})"
@@ -796,10 +822,8 @@ async def induct_item(
             item.bundle_components = plan.get("bundle_components") or []
             if retail_baseline is not None:
                 item.retail_baseline_usd = retail_baseline
-            if new_target is not None:
-                item.new_deal_target_usd = new_target
-            if used_target is not None:
-                item.used_deal_target_usd = used_target
+            item.new_deal_target_usd = new_target
+            item.used_deal_target_usd = used_target
             item.deal_likelihood = str(plan.get("deal_likelihood") or "")
             item.trusted_retailers = trusted_retailers
             item.active_providers = plan.get("active_providers") or default_active_providers()
@@ -1065,13 +1089,15 @@ def enqueue_item_research(
     """Create a provisional WatchItem immediately and queue background research."""
     mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
     clean_url = (watch_url or "").strip()
-    if not clean_url and raw_request.strip().startswith(("http://", "https://")):
+    raw_is_url = raw_request.strip().startswith(("http://", "https://"))
+    if not clean_url and raw_is_url:
         clean_url = raw_request.strip()
         if watch_mode == "deal":
             mode = "in_stock"
+    url_only_stock = mode == "in_stock" and bool(clean_url) and raw_is_url
     provisional_name = (
         (custom_name or "").strip()
-        or (raw_request.strip() if not raw_request.strip().startswith(("http://", "https://")) else "")
+        or (raw_request.strip() if not raw_is_url else "")
         or (_slug_title_from_url(clean_url) if clean_url else "New Watch Item")
     )[:255]
     with get_session() as session:
@@ -1081,15 +1107,15 @@ def enqueue_item_research(
         resolved_uid = owner.id if owner else user_id
         default_vis = owner.default_wishlist_visibility if owner else "private"
         vis = (wishlist_visibility or default_vis or "private").strip().lower()
-        target_usd = None if mode == "in_stock" else _to_float(max_price_usd)
+        target_usd = _to_float(max_price_usd)
         item = WatchItem(
             user_id=resolved_uid,
             name=provisional_name,
             raw_request=raw_request,
-            category="in_stock_watch" if mode == "in_stock" else "researching",
+            category="in_stock_watch" if url_only_stock else "researching",
             search_queries=[_clean_short_query(provisional_name)],
             new_deal_target_usd=target_usd,
-            active_providers=["stock_page"] if mode == "in_stock" else default_active_providers(),
+            active_providers=["stock_page"] if url_only_stock else default_active_providers(),
             radius_miles=recommended_radius_miles(target_usd, settings),
             is_hot=is_hot,
             watch_mode=mode,
@@ -1105,8 +1131,8 @@ def enqueue_item_research(
             variant_specs=dict(variant_specs or {}),
             induction_summary=(
                 f"Monitoring {clean_url} for back-in-stock availability..."
-                if mode == "in_stock"
-                else "Queued for background price & market research..."
+                if url_only_stock
+                else "Queued for background availability & market research..."
             ),
             image_url=(image_url or "").strip()[:1000],
         )

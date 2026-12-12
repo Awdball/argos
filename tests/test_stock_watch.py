@@ -216,10 +216,10 @@ async def test_stock_watch_alerts_on_restock_regardless_of_price(tmp_path, monke
     resp = client.post(
         "/api/items/induct",
         json={
-            "raw_request": "Rifle",
+            "raw_request": "https://gbmfg.co/disco-chicken-22lr-12-5/",
             "watch_mode": "in_stock",
             "watch_url": "https://gbmfg.co/disco-chicken-22lr-12-5/",
-            "max_price_usd": 1100.0,
+            "max_price_usd": None,
             "auto_activate": True,
             "notify_telegram": False,
             "fetch_image": False,

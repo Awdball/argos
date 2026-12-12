@@ -744,7 +744,7 @@ async def test_ai_endpoints_config_routing_feature_auth_and_admin_api(monkeypatc
 
     from argos.api import create_app
     from argos.config import Settings
-    from argos.db import init_db
+    from argos.db import get_session, init_db
     from argos.ollama_client import chat_json
 
     cfg = Settings(
@@ -894,5 +894,138 @@ async def test_ai_endpoints_config_routing_feature_auth_and_admin_api(monkeypatc
     res_vet = await chat_json("sys", "user", cfg, feature="deal_vetting")
     assert res_vet is None
     assert len(seen_calls) == before + 1  # zero network calls when deal_vetting unchecked!
+
+
+@pytest.mark.asyncio
+async def test_named_availability_hunt_induction_and_scoring(tmp_path, monkeypatch):
+    """Named in_stock watches search all retail/marketplace providers and respect optional max_price_usd cap."""
+    from fastapi.testclient import TestClient
+
+    from argos.config import Settings
+    from argos.db import get_session, init_db
+    from argos.main import create_app
+    from argos.models import WatchItem
+    from argos.providers.base import RawListing
+    from argos.providers.stock_page import StockPageStatus
+    from argos.scoring import evaluate_listing
+
+    db_url = f"sqlite:///{tmp_path / 'availability_hunt.db'}"
+    init_db(db_url)
+    cfg = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
+
+    async def fake_chat_json(*args, **kwargs):
+        return None
+
+    async def fake_search_web(*args, **kwargs):
+        return []
+
+    async def fake_stock_page(url: str, cfg_arg: Settings):
+        return (
+            StockPageStatus(
+                in_stock=False,
+                reason="Out of stock",
+                title="NeeDoh Dream Drop",
+                price_usd=12.99,
+                image_url="",
+            ),
+            None,
+        )
+
+    monkeypatch.setattr("argos.inductor.chat_json", fake_chat_json)
+    monkeypatch.setattr("argos.inductor.search_web", fake_search_web)
+    monkeypatch.setattr("argos.inductor.fetch_stock_page", fake_stock_page)
+
+    client = TestClient(create_app(cfg, enable_background=False))
+
+    # 1. Uncapped named Availability Hunt with optional watch_url
+    r_uncapped = client.post(
+        "/api/items/induct",
+        json={
+            "raw_request": "NeeDoh Dream Drop",
+            "watch_mode": "in_stock",
+            "watch_url": "https://www.schylling.com/p/needoh-dream-drop",
+            "auto_activate": True,
+            "notify_telegram": False,
+            "fetch_image": False,
+        },
+    )
+    assert r_uncapped.status_code == 200
+    d1 = r_uncapped.json()
+    assert d1["watch_mode"] == "in_stock"
+    assert d1["new_deal_target_usd"] is None
+    assert "stock_page" in d1["active_providers"]
+    assert "universal_retail" in d1["active_providers"]
+    assert "ebay" in d1["active_providers"]
+
+    # 2. Capped named Availability Hunt (anti-scalper Max Price Cap)
+    r_capped = client.post(
+        "/api/items/induct",
+        json={
+            "raw_request": "NeeDoh Dream Drop Limited",
+            "watch_mode": "in_stock",
+            "max_price_usd": 20.0,
+            "auto_activate": True,
+            "notify_telegram": False,
+            "fetch_image": False,
+        },
+    )
+    assert r_capped.status_code == 200
+    d2 = r_capped.json()
+    assert d2["watch_mode"] == "in_stock"
+    assert d2["new_deal_target_usd"] == 20.0
+    assert "universal_retail" in d2["active_providers"]
+    assert "ebay" in d2["active_providers"]
+
+    # 3. Scoring: verified hit passes at any price when uncapped
+    with get_session() as s:
+        item_uncapped = s.get(WatchItem, d1["id"])
+        item_capped = s.get(WatchItem, d2["id"])
+        assert item_uncapped is not None and item_capped is not None
+
+        verified_hit = RawListing(
+            provider="universal_retail",
+            external_id="retail-1",
+            title="Schylling NeeDoh Dream Drop",
+            url="https://example.com/needoh",
+            price_usd=45.0,
+            condition="new",
+            is_verified=True,
+        )
+        ev_uncapped = evaluate_listing(verified_hit, item_uncapped, cfg)
+        assert ev_uncapped.passed is True
+        assert ev_uncapped.reason.startswith("IN STOCK")
+
+        # 4. Scoring: anti-scalper cap rejects overpriced hit, passes within cap
+        ev_over_cap = evaluate_listing(verified_hit, item_capped, cfg)
+        assert ev_over_cap.passed is False
+        assert ev_over_cap.reason.startswith("above_target:")
+
+        within_cap_hit = RawListing(
+            provider="universal_retail",
+            external_id="retail-2",
+            title="Schylling NeeDoh Dream Drop Limited",
+            url="https://example.com/needoh-retail",
+            price_usd=14.99,
+            condition="new",
+            is_verified=True,
+        )
+        ev_within_cap = evaluate_listing(within_cap_hit, item_capped, cfg)
+        assert ev_within_cap.passed is True
+        assert ev_within_cap.reason.startswith("IN STOCK")
+
+        # 5. Scoring: unverified snippet-only hit is rejected in Availability Hunt
+        snippet_hit = RawListing(
+            provider="universal_retail",
+            external_id="retail-3",
+            title="Schylling NeeDoh Dream Drop",
+            url="https://example.com/needoh-snippet",
+            price_usd=12.99,
+            condition="new",
+            is_verified=False,
+        )
+        ev_snippet = evaluate_listing(snippet_hit, item_uncapped, cfg)
+        assert ev_snippet.passed is False
+        assert ev_snippet.reason == "unverified_availability_in_stock"
+
 
 

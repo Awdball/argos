@@ -81,6 +81,7 @@ export function App() {
   // Quick Add state
   const [quickMode, setQuickMode] = useState<"deal" | "in_stock">("deal");
   const [quickInput, setQuickInput] = useState("");
+  const [quickWatchUrl, setQuickWatchUrl] = useState("");
   const [quickStockName, setQuickStockName] = useState("");
   const [quickMaxPrice, setQuickMaxPrice] = useState("");
   const [quickHot, setQuickHot] = useState(false);
@@ -219,22 +220,18 @@ export function App() {
     const raw = quickInput.trim();
     if (!raw) return;
     const isUrl = /^https?:\/\//i.test(raw);
-    const isStock = quickMode === "in_stock" || isUrl;
-    if (isStock && !isUrl) {
-      notify("Enter a full product URL starting with https:// or http:// for In-Stock Monitor.");
-      document.getElementById("qa-input")?.focus();
-      return;
-    }
+    const effectiveMode = quickMode === "in_stock" || isUrl ? "in_stock" : "deal";
+    const resolvedWatchUrl = isUrl ? raw : quickWatchUrl.trim();
     setAdding(true);
     try {
       const created = await apiJson<WatchItemView>("/api/items/induct", {
         method: "POST",
         body: JSON.stringify({
           raw_request: raw,
-          custom_name: isStock && quickStockName.trim() ? quickStockName.trim() : undefined,
-          watch_mode: isStock ? "in_stock" : "deal",
-          watch_url: isStock ? raw : "",
-          max_price_usd: !isStock && quickMaxPrice ? Number(quickMaxPrice) : undefined,
+          custom_name: quickStockName.trim() ? quickStockName.trim() : undefined,
+          watch_mode: effectiveMode,
+          watch_url: resolvedWatchUrl,
+          max_price_usd: quickMaxPrice ? Number(quickMaxPrice) : undefined,
           is_hot: quickHot,
           auto_activate: true,
           async_research: true,
@@ -243,14 +240,15 @@ export function App() {
         }),
       });
       setQuickInput("");
+      setQuickWatchUrl("");
       setQuickStockName("");
       setQuickMaxPrice("");
       setQuickHot(false);
       setQuickWishlist(false);
       setJustAdded(created);
       notify(
-        isStock
-          ? `Added "${created.name}" to In-Stock Monitor.`
+        effectiveMode === "in_stock"
+          ? `Added "${created.name}" to Availability Hunt.`
           : `Added "${created.name}". Researching prices in background.`
       );
       await loadAll();
@@ -553,12 +551,12 @@ export function App() {
                         checked={quickMode === "deal"}
                         onChange={() => setQuickMode("deal")}
                       />
-                      <span>Deal Hunter</span>
+                      <span>Deal Hunt</span>
                     </label>
                     <button
                       type="button"
                       className="target-hint-icon mode-hint-btn"
-                      aria-label="About Deal Hunter mode"
+                      aria-label="About Deal Hunt mode"
                       aria-expanded="false"
                       {...({
                         interestfor: "tip-mode-deal",
@@ -574,7 +572,7 @@ export function App() {
                       {...({ popover: "hint" } as Record<string, string>)}
                       className="action-tip"
                     >
-                      Search marketplaces, retailers, and local listings for price drops below your target. (Pasting an https:// URL auto-switches to In-Stock Monitor.)
+                      For abundantly available items: search marketplaces, retailers, and local listings and alert only when landed price is at or below your target.
                     </div>
 
                     <label className={`mode-pill ${quickMode === "in_stock" ? "is-active" : ""}`}>
@@ -585,12 +583,12 @@ export function App() {
                         checked={quickMode === "in_stock"}
                         onChange={() => setQuickMode("in_stock")}
                       />
-                      <span>In-Stock Monitor</span>
+                      <span>Availability Hunt</span>
                     </label>
                     <button
                       type="button"
                       className="target-hint-icon mode-hint-btn"
-                      aria-label="About In-Stock Monitor mode"
+                      aria-label="About Availability Hunt mode"
                       aria-expanded="false"
                       {...({
                         interestfor: "tip-mode-stock",
@@ -606,35 +604,30 @@ export function App() {
                       {...({ popover: "hint" } as Record<string, string>)}
                       className="action-tip"
                     >
-                      Monitor one exact product web page and alert whenever availability changes from out-of-stock to orderable (every 15m, or 5m if Hot), regardless of price.
+                      For hard-to-find or sold-out items: search all retailers &amp; marketplaces (plus an optional direct URL) and alert whenever stock is available for purchase (at any price, or up to your optional Max Price Cap).
                     </div>
                   </fieldset>
                   <span id="qa-mode-help" className="quick-add-help">
                     {quickMode === "in_stock"
-                      ? "Paste the exact product web page URL to alert whenever stock transitions from out-of-stock to orderable (price ignored)."
-                      : "Describe the product & model number — or switch to In-Stock Monitor (or paste a URL) to track restocks."}
+                      ? "Enter a product name or URL — alerts as soon as any matching retailer or the direct URL has stock available."
+                      : "Describe the product & model number — or switch to Availability Hunt to alert whenever stock is found."}
                   </span>
                 </div>
 
                 <div className="quick-add-row">
                   <div className="quick-add-input-wrap">
                     <label htmlFor="qa-input" className="quick-add-label">
-                      {quickMode === "in_stock"
-                        ? "Product Web Page URL"
-                        : "Product Description & Model Number"}
+                      Product Name, Model, or Direct URL
                     </label>
                     <input
                       id="qa-input"
-                      name={quickMode === "in_stock" ? "watch_url" : "raw_request"}
-                      type={quickMode === "in_stock" ? "url" : "text"}
-                      autoCorrect={quickMode === "in_stock" ? "off" : undefined}
-                      autoCapitalize={quickMode === "in_stock" ? "none" : undefined}
-                      spellCheck={quickMode === "in_stock" ? false : undefined}
+                      name="raw_request"
+                      type="text"
                       enterKeyHint="done"
                       aria-describedby="qa-mode-help"
                       placeholder={
                         quickMode === "in_stock"
-                          ? "https://store.example.com/product/..."
+                          ? "e.g. NeeDoh Dream Drop, or paste https:// product URL"
                           : "e.g. Milwaukee M18 Fuel blower 3017-20, or paste https:// URL for stock check"
                       }
                       value={quickInput}
@@ -655,20 +648,74 @@ export function App() {
                     disabled={adding}
                     hint={
                       quickMode === "in_stock"
-                        ? "Start monitoring this product URL for back-in-stock alerts."
+                        ? "Search retailers, marketplaces, and optional direct URL for any available stock."
                         : "Research retail prices, targets, and start scanning marketplaces."
                     }
                   >
                     {adding
                       ? "Adding..."
                       : quickMode === "in_stock"
-                      ? "Watch In-Stock"
+                      ? "Watch Availability"
                       : "Add Watch"}
                   </HintButton>
                 </div>
 
                 <div className="quick-add-options">
-                  {quickMode === "in_stock" ? (
+                  <div className="inline-field">
+                    <label htmlFor="qa-max">
+                      {quickMode === "in_stock" ? "Max Price Cap ($)" : "Target Price ($)"}
+                    </label>
+                    <button
+                      type="button"
+                      className="target-hint-icon mode-hint-btn"
+                      aria-label="How Target Price works"
+                      aria-expanded="false"
+                      {...({
+                        interestfor: "tip-deal-target",
+                        popovertarget: "tip-deal-target",
+                        popovertargetaction: "show",
+                      } as Record<string, string>)}
+                    >
+                      ?
+                    </button>
+                    <div
+                      id="tip-deal-target"
+                      role="tooltip"
+                      {...({ popover: "hint" } as Record<string, string>)}
+                      className="action-tip"
+                    >
+                      {quickMode === "in_stock"
+                        ? "Optional anti-scalper ceiling — leave blank to alert at any price when in stock, or set a maximum dollar amount you are willing to pay."
+                        : "Optional — leave blank for Auto. Argos validates the exact model, samples live retail prices, checks sold comps & local listings, and sets New/Used deal targets dynamically. Enter your own dollar cap here to override AI research."}
+                    </div>
+                    <input
+                      id="qa-max"
+                      type="number"
+                      step="0.01"
+                      min="1"
+                      placeholder={quickMode === "in_stock" ? "Any price" : "Auto"}
+                      style={{ width: "96px" }}
+                      value={quickMaxPrice}
+                      onChange={(e) => setQuickMaxPrice(e.target.value)}
+                    />
+                  </div>
+                  {!/^https?:\/\//i.test(quickInput.trim()) ? (
+                    <div className="inline-field">
+                      <label htmlFor="qa-stock-url">Direct Stock URL (opt)</label>
+                      <input
+                        id="qa-stock-url"
+                        name="watch_url"
+                        type="url"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder="https://..."
+                        style={{ width: "180px" }}
+                        value={quickWatchUrl}
+                        onChange={(e) => setQuickWatchUrl(e.target.value)}
+                      />
+                    </div>
+                  ) : (
                     <div className="inline-field">
                       <label htmlFor="qa-stock-name">Item Name</label>
                       <input
@@ -679,41 +726,6 @@ export function App() {
                         style={{ width: "170px" }}
                         value={quickStockName}
                         onChange={(e) => setQuickStockName(e.target.value)}
-                      />
-                    </div>
-                  ) : (
-                    <div className="inline-field">
-                      <label htmlFor="qa-max">Target Price ($)</label>
-                      <button
-                        type="button"
-                        className="target-hint-icon mode-hint-btn"
-                        aria-label="How Target Price works"
-                        aria-expanded="false"
-                        {...({
-                          interestfor: "tip-deal-target",
-                          popovertarget: "tip-deal-target",
-                          popovertargetaction: "show",
-                        } as Record<string, string>)}
-                      >
-                        ?
-                      </button>
-                      <div
-                        id="tip-deal-target"
-                        role="tooltip"
-                        {...({ popover: "hint" } as Record<string, string>)}
-                        className="action-tip"
-                      >
-                        Optional — leave blank for Auto. Argos validates the exact model, samples live retail prices (filtering out accessories and 404s), checks sold comps &amp; local listings, and sets New/Used deal targets dynamically. Enter your own dollar cap here to override AI research and enforce your exact target.
-                      </div>
-                      <input
-                        id="qa-max"
-                        type="number"
-                        step="0.01"
-                        min="1"
-                        placeholder="Auto"
-                        style={{ width: "96px" }}
-                        value={quickMaxPrice}
-                        onChange={(e) => setQuickMaxPrice(e.target.value)}
                       />
                     </div>
                   )}

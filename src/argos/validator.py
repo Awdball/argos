@@ -67,10 +67,10 @@ def audit_live_data(session: Session, settings: Settings) -> List[Dict[str, Any]
         if it.research_status == "failed":
             failed_research.append(f"#{it.id} {it.name[:40]}")
         if getattr(it, "watch_mode", "deal") == "in_stock":
-            if not (getattr(it, "watch_url", "") or "").startswith(("http://", "https://")):
-                bad_stock_watches.append(f"#{it.id} {it.name[:40]} missing watch_url")
-            if it.new_deal_target_usd is not None:
-                bad_stock_watches.append(f"#{it.id} {it.name[:40]} still has price cap ${it.new_deal_target_usd}")
+            has_url = (getattr(it, "watch_url", "") or "").startswith(("http://", "https://"))
+            providers = list(getattr(it, "active_providers", None) or [])
+            if not has_url and providers == ["stock_page"]:
+                bad_stock_watches.append(f"#{it.id} {it.name[:40]} stock_page-only watch missing watch_url")
         else:
             if it.research_status == "ready" and it.new_deal_target_usd is None and it.used_deal_target_usd is None:
                 missing_targets.append(f"#{it.id} {it.name[:40]}")
@@ -107,7 +107,7 @@ def audit_live_data(session: Session, settings: Settings) -> List[Dict[str, Any]
             {
                 "name": "in_stock_watch_integrity",
                 "passed": len(bad_stock_watches) == 0,
-                "detail": "All in-stock watches have valid URLs and no price cap"
+                "detail": "All availability watches have valid providers or direct stock URLs"
                 if not bad_stock_watches
                 else "; ".join(bad_stock_watches[:5]),
                 "duration_ms": audit_ms,
@@ -165,7 +165,7 @@ async def _run_isolated_synthetic_checks() -> List[Dict[str, Any]]:
                     settings,
                     watch_mode="in_stock",
                     watch_url="https://shop.example.com/upper-receiver",
-                    max_price_usd=500.0,
+                    max_price_usd=None,
                     fetch_image=False,
                     auto_activate=True,
                 )

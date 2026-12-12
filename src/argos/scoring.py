@@ -280,13 +280,29 @@ def evaluate_listing(
             return EvaluationResult(False, landed, 0.0, "outside_radius")
 
     if getattr(item, "watch_mode", "deal") == "in_stock":
+        if raw.provider != "stock_page" and not getattr(raw, "is_verified", True):
+            return EvaluationResult(False, landed, 0.0, "unverified_availability_in_stock")
+        is_retail_cand = raw.market_type == "retail" or raw.condition == "new"
+        cap = (
+            item.new_deal_target_usd
+            if is_retail_cand
+            else (item.used_deal_target_usd or item.new_deal_target_usd)
+        )
+        if cap is not None and landed > float(cap):
+            return EvaluationResult(
+                False,
+                landed,
+                0.0,
+                f"above_target:${landed:.2f}>${float(cap):.2f}",
+                effective_target_usd=float(cap),
+            )
         reason_str = f"IN STOCK at ${landed:.2f}" if landed > 0 else "IN STOCK"
         return EvaluationResult(
             True,
             landed,
             95.0,
             reason_str,
-            effective_target_usd=None,
+            effective_target_usd=float(cap) if cap is not None else None,
         )
 
     is_retail = raw.market_type == "retail" or raw.condition == "new"

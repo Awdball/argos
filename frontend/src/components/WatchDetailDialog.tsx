@@ -32,6 +32,7 @@ export function WatchDetailDialog({
   const [usedTarget, setUsedTarget] = useState("");
   const [radius, setRadius] = useState("20");
   const [northAmericaOnly, setNorthAmericaOnly] = useState(true);
+  const [watchMode, setWatchMode] = useState<"deal" | "in_stock">("deal");
   const [watchUrl, setWatchUrl] = useState("");
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [vis, setVis] = useState<WishlistVisibility>("private");
@@ -52,6 +53,7 @@ export function WatchDetailDialog({
     setUsedTarget(item.used_deal_target_usd ? String(item.used_deal_target_usd) : "");
     setRadius(String(item.radius_miles || 20));
     setNorthAmericaOnly(item.north_america_only !== false);
+    setWatchMode(item.watch_mode === "in_stock" ? "in_stock" : "deal");
     setWatchUrl(item.watch_url || "");
     setIsWishlisted(Boolean(item.is_wishlisted));
     setVis(item.wishlist_visibility || "private");
@@ -90,6 +92,7 @@ export function WatchDetailDialog({
           used_deal_target_usd: usedTarget ? Number(usedTarget) : null,
           radius_miles: radius ? Number(radius) : 20,
           north_america_only: northAmericaOnly,
+          watch_mode: watchMode,
           watch_url: watchUrl.trim(),
           is_wishlisted: isWishlisted,
           wishlist_visibility: vis,
@@ -179,7 +182,7 @@ export function WatchDetailDialog({
         <img src={item.image_endpoint} alt="" className="watch-thumb" style={{ width: 96, height: 96 }} />
         <div>
           <div className="badge-row" style={{ marginTop: 0 }}>
-            <span className="badge">{item.watch_mode === "in_stock" ? "In-Stock Watch" : "Deal Watch"}</span>
+            <span className="badge">{item.watch_mode === "in_stock" ? "Availability Hunt" : "Deal Hunt"}</span>
             <span className="badge">{item.status}</span>
             {item.research_status !== "ready" ? (
               <span className="badge badge-accent">Research: {item.research_status}</span>
@@ -378,27 +381,60 @@ export function WatchDetailDialog({
             <input id="wd-name" type="text" required value={name} onChange={(e) => setName(e.target.value)} />
           </div>
 
-          {item.watch_mode === "in_stock" ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.75rem" }}>
             <div className="field">
-              <label htmlFor="wd-url">Product URL</label>
-              <input id="wd-url" type="url" value={watchUrl} onChange={(e) => setWatchUrl(e.target.value)} />
+              <label htmlFor="wd-mode">Alert Goal</label>
+              <select
+                id="wd-mode"
+                value={watchMode}
+                onChange={(e) => setWatchMode(e.target.value === "in_stock" ? "in_stock" : "deal")}
+              >
+                <option value="deal">Deal Hunt (Below Target)</option>
+                <option value="in_stock">Availability Hunt (Any In-Stock)</option>
+              </select>
             </div>
-          ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.75rem" }}>
-              <div className="field">
-                <label htmlFor="wd-new">New Target ($)</label>
-                <input id="wd-new" type="number" step="0.01" value={newTarget} onChange={(e) => setNewTarget(e.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="wd-used">Used Target ($)</label>
-                <input id="wd-used" type="number" step="0.01" value={usedTarget} onChange={(e) => setUsedTarget(e.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="wd-rad">Local Radius (mi)</label>
-                <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
-              </div>
+            <div className="field">
+              <label htmlFor="wd-new">
+                {watchMode === "in_stock" ? "Max New Price Cap ($)" : "New Target ($)"}
+              </label>
+              <input
+                id="wd-new"
+                type="number"
+                step="0.01"
+                placeholder={watchMode === "in_stock" ? "Any price" : ""}
+                value={newTarget}
+                onChange={(e) => setNewTarget(e.target.value)}
+              />
             </div>
-          )}
+            <div className="field">
+              <label htmlFor="wd-used">
+                {watchMode === "in_stock" ? "Max Used Price Cap ($)" : "Used Target ($)"}
+              </label>
+              <input
+                id="wd-used"
+                type="number"
+                step="0.01"
+                placeholder={watchMode === "in_stock" ? "Any price" : ""}
+                value={usedTarget}
+                onChange={(e) => setUsedTarget(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="wd-rad">Local Radius (mi)</label>
+              <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="wd-url">Direct Stock Page URL (optional)</label>
+            <input
+              id="wd-url"
+              type="url"
+              placeholder="https://store.example.com/product/..."
+              value={watchUrl}
+              onChange={(e) => setWatchUrl(e.target.value)}
+            />
+          </div>
 
           <label
             className="checkbox-row"

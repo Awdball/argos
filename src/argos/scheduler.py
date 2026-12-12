@@ -862,7 +862,7 @@ class SchedulerService:
         with get_session() as session:
             items = session.scalars(select(WatchItem).where(WatchItem.status == "active")).all()
             for item in items:
-                if getattr(item, "watch_mode", "deal") != "in_stock" and getattr(item, "research_status", "ready") != "ready":
+                if getattr(item, "research_status", "ready") != "ready":
                     continue
                 states = {
                     rs.provider: rs
