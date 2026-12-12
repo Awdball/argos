@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiJson, formatRelativeTime } from "../lib/api";
-import type { AuthState, DashboardPayload, InviteRecord, UserProfile } from "../types";
+import type { AiEndpointsState, AuthState, DashboardPayload, InviteRecord, UserProfile } from "../types";
 import { NativeDialog } from "./NativeDialog";
 
 interface ThemeOption {
@@ -462,19 +462,55 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
     synthetic_checks: Array<{ name: string; passed: boolean; detail: string; duration_ms: number }>;
     live_audit_checks: Array<{ name: string; passed: boolean; detail: string; duration_ms: number }>;
   } | null>(null);
+  const [aiState, setAiState] = useState<AiEndpointsState | null>(null);
+  const [selectedEpId, setSelectedEpId] = useState("local-ollama");
+  const [epName, setEpName] = useState("");
+  const [epBaseUrl, setEpBaseUrl] = useState("");
+  const [epModel, setEpModel] = useState("");
+  const [epFormat, setEpFormat] = useState<"auto" | "ollama" | "openai">("auto");
+  const [epApiKey, setEpApiKey] = useState("");
+  const [epKeyDirty, setEpKeyDirty] = useState(false);
+  const [epClearKey, setEpClearKey] = useState(false);
+  const [epFeatures, setEpFeatures] = useState<Record<string, boolean>>({ induction: true, deal_vetting: true });
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
+
+  function syncEditorFromEndpoint(state: AiEndpointsState, epId: string) {
+    setSelectedEpId(epId);
+    const ep = state.endpoints.find((e) => e.id === epId);
+    setAiTestResult(null);
+    if (!ep) return;
+    setEpName(ep.name);
+    setEpBaseUrl(ep.base_url);
+    setEpModel(ep.model);
+    setEpFormat(ep.api_format || "auto");
+    setEpApiKey("");
+    setEpKeyDirty(false);
+    setEpClearKey(false);
+    setEpFeatures({ induction: true, deal_vetting: true, ...(ep.authorized_features || {}) });
+  }
 
   async function loadInvites() {
     try {
-      const [rows, cfRes] = await Promise.all([
+      const [rows, cfRes, aiRes] = await Promise.all([
         apiJson<InviteRecord[]>("/api/invites"),
         apiJson<{ configured: boolean; emails: string[]; protected_emails?: string[] }>(
           "/api/cloudflare/allow-emails"
         ).catch(() => null),
+        apiJson<AiEndpointsState>("/api/admin/ai-endpoints").catch(() => null),
       ]);
       setInvites(rows);
       if (cfRes?.configured) {
         setCfAllowEmails(cfRes.emails);
         setCfProtectedEmails((cfRes.protected_emails || []).map((e) => e.toLowerCase()));
+      }
+      if (aiRes) {
+        setAiState(aiRes);
+        const firstEditable = aiRes.endpoints.some((e) => e.id === aiRes.active_endpoint_id)
+          ? aiRes.active_endpoint_id
+          : aiRes.endpoints[0]?.id || "local-ollama";
+        syncEditorFromEndpoint(aiRes, firstEditable);
       }
     } catch {
       // ignore if not admin
@@ -633,8 +669,327 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
 
   const inactiveInviteCount = invites.filter((i) => !i.is_active).length;
 
+  async function saveAiConfig(nextActiveId?: string, overrideEndpoints?: AiEndpointsState["endpoints"]) {
+    if (!aiState) return;
+    setAiSaving(true);
+    try {
+      const activeId = nextActiveId ?? aiState.active_endpoint_id;
+      const baseList = overrideEndpoints ?? aiState.endpoints;
+      const exists = baseList.some((e) => e.id === selectedEpId);
+      const updatedList =
+        activeId === "disabled" && overrideEndpoints === undefined && selectedEpId === "disabled"
+          ? baseList
+          : exists
+            ? baseList.map((ep) =>
+                ep.id === selectedEpId
+                  ? {
+                      ...ep,
+                      name: epName.trim() || ep.name,
+                      base_url: epBaseUrl.trim(),
+                      model: epModel.trim(),
+                      api_format: epFormat,
+                      authorized_features: epFeatures,
+                      ...(epKeyDirty ? { api_key: epApiKey.trim(), clear_api_key: epClearKey } : {}),
+                    }
+                  : ep
+              )
+            : [
+                ...baseList,
+                {
+                  id: selectedEpId,
+                  name: epName.trim() || "Custom Endpoint",
+                  base_url: epBaseUrl.trim(),
+                  model: epModel.trim(),
+                  api_format: epFormat,
+                  authorized_features: epFeatures,
+                  ...(epApiKey.trim() ? { api_key: epApiKey.trim() } : {}),
+                },
+              ];
+
+      const res = await apiJson<AiEndpointsState>("/api/admin/ai-endpoints", {
+        method: "PUT",
+        body: JSON.stringify({
+          active_endpoint_id: activeId,
+          endpoints: updatedList,
+        }),
+      });
+      setAiState(res);
+      const editTarget = res.endpoints.some((e) => e.id === selectedEpId)
+        ? selectedEpId
+        : res.endpoints[0]?.id || "local-ollama";
+      syncEditorFromEndpoint(res, editTarget);
+      notify("AI endpoint configuration saved.");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to save AI configuration");
+    } finally {
+      setAiSaving(false);
+    }
+  }
+
+  function applyPreset(presetId: string) {
+    if (!aiState || !presetId) return;
+    const p = aiState.presets.find((x) => x.preset_id === presetId);
+    if (!p) return;
+    const newId = `ep-${Date.now().toString(36)}`;
+    setSelectedEpId(newId);
+    setEpName(p.name);
+    setEpBaseUrl(p.base_url);
+    setEpModel(p.model);
+    setEpFormat(p.api_format);
+    setEpApiKey("");
+    setEpKeyDirty(true);
+    setEpClearKey(false);
+    setEpFeatures({ induction: true, deal_vetting: true });
+    setAiTestResult(null);
+  }
+
+  async function testSelectedAiEndpoint() {
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const res = await apiJson<{ ok: boolean; detail: string }>("/api/admin/ai-endpoints/test", {
+        method: "POST",
+        body: JSON.stringify({
+          id: selectedEpId,
+          name: epName.trim(),
+          base_url: epBaseUrl.trim(),
+          model: epModel.trim(),
+          api_format: epFormat,
+          api_key: epKeyDirty ? epApiKey.trim() : "",
+        }),
+      });
+      setAiTestResult(res);
+    } catch (err) {
+      setAiTestResult({ ok: false, detail: err instanceof Error ? err.message : "Test failed" });
+    } finally {
+      setAiTesting(false);
+    }
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
+      {aiState ? (
+        <div className="panel">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+            <h2 style={{ margin: 0, fontSize: "1.05rem" }}>AI Endpoints &amp; Feature Authorization</h2>
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              <select
+                aria-label="Add AI Endpoint Preset"
+                value=""
+                onChange={(e) => applyPreset(e.target.value)}
+                style={{ fontSize: "0.84rem" }}
+              >
+                <option value="">+ Add new AI / OpenAI endpoint...</option>
+                {aiState.presets.map((p) => (
+                  <option key={p.preset_id} value={p.preset_id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <p style={{ marginTop: 0, fontSize: "0.84rem", color: "var(--text-muted)" }}>
+            Switch between local Ollama and cloud OpenAI-compatible endpoints (such as Google Gemini)
+            without restarting Argos, and choose which AI features are authorized on the active endpoint.
+          </p>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.75rem", marginBottom: "0.85rem" }}>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label htmlFor="ai-active-select">Active Runtime Endpoint</label>
+              <select
+                id="ai-active-select"
+                value={aiState.active_endpoint_id}
+                onChange={(e) => {
+                  const nextActive = e.target.value;
+                  if (nextActive !== "disabled") {
+                    syncEditorFromEndpoint(aiState, nextActive);
+                  }
+                  void saveAiConfig(nextActive);
+                }}
+              >
+                {aiState.endpoints.map((ep) => (
+                  <option key={ep.id} value={ep.id}>
+                    {ep.name} ({ep.model || "unset"})
+                  </option>
+                ))}
+                <option value="disabled">Disabled (Deterministic Only — No AI Calls)</option>
+              </select>
+            </div>
+
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label htmlFor="ai-edit-select">Configure Saved Endpoint</label>
+              <select
+                id="ai-edit-select"
+                value={aiState.endpoints.some((e) => e.id === selectedEpId) ? selectedEpId : "__new__"}
+                onChange={(e) => {
+                  if (e.target.value !== "__new__") {
+                    syncEditorFromEndpoint(aiState, e.target.value);
+                  }
+                }}
+              >
+                {aiState.endpoints.map((ep) => (
+                  <option key={ep.id} value={ep.id}>
+                    {ep.name}
+                  </option>
+                ))}
+                {!aiState.endpoints.some((e) => e.id === selectedEpId) ? (
+                  <option value="__new__">* New: {epName || "Custom Endpoint"}</option>
+                ) : null}
+              </select>
+            </div>
+          </div>
+
+          <div style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "0.85rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.75rem" }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="ai-ep-name">Endpoint Name</label>
+                <input id="ai-ep-name" type="text" value={epName} onChange={(e) => setEpName(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="ai-ep-format">API Format</label>
+                <select
+                  id="ai-ep-format"
+                  value={epFormat}
+                  onChange={(e) => setEpFormat(e.target.value as "auto" | "ollama" | "openai")}
+                >
+                  <option value="auto">Auto (OpenAI if key set, else Ollama)</option>
+                  <option value="openai">OpenAI-Compatible (/chat/completions)</option>
+                  <option value="ollama">Native Ollama (/api/chat)</option>
+                </select>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="ai-ep-url">BASE URL</label>
+                <input
+                  id="ai-ep-url"
+                  type="url"
+                  placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
+                  value={epBaseUrl}
+                  onChange={(e) => setEpBaseUrl(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="ai-ep-model">MODEL</label>
+                <input
+                  id="ai-ep-model"
+                  type="text"
+                  placeholder="gemini-2.5-flash"
+                  value={epModel}
+                  onChange={(e) => setEpModel(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="ai-ep-key">
+                  API_KEY{" "}
+                  {aiState.endpoints.find((e) => e.id === selectedEpId)?.has_api_key && !epClearKey
+                    ? "(saved — leave blank to keep)"
+                    : "(optional for local Ollama)"}
+                </label>
+                <input
+                  id="ai-ep-key"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={
+                    aiState.endpoints.find((e) => e.id === selectedEpId)?.has_api_key && !epClearKey
+                      ? "Saved (enter to replace)"
+                      : "Paste API key"
+                  }
+                  value={epApiKey}
+                  onChange={(e) => {
+                    setEpApiKey(e.target.value);
+                    setEpKeyDirty(true);
+                    setEpClearKey(false);
+                  }}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginTop: "0.75rem" }}>
+              <div style={{ fontSize: "0.84rem", fontWeight: 600, marginBottom: "0.35rem" }}>
+                Authorized AI Elements for this Endpoint
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem 1.25rem" }}>
+                {Object.entries(aiState.feature_labels).map(([key, label]) => (
+                  <label key={key} className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={epFeatures[key] !== false}
+                      onChange={(e) =>
+                        setEpFeatures((prev) => ({
+                          ...prev,
+                          [key]: e.target.checked,
+                        }))
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center", marginTop: "0.85rem" }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={aiSaving || !epName.trim()}
+                onClick={() => void saveAiConfig(selectedEpId)}
+              >
+                {aiSaving ? "Saving..." : "Save & Activate Endpoint"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={aiTesting || !epBaseUrl.trim() || !epModel.trim()}
+                onClick={() => void testSelectedAiEndpoint()}
+              >
+                {aiTesting ? "Testing..." : "Test Connection"}
+              </button>
+              {aiState.endpoints.find((e) => e.id === selectedEpId)?.has_api_key ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setEpApiKey("");
+                    setEpKeyDirty(true);
+                    setEpClearKey(true);
+                    notify("API key will clear on save.");
+                  }}
+                >
+                  Clear API Key
+                </button>
+              ) : null}
+              {aiState.endpoints.length > 1 && aiState.endpoints.some((e) => e.id === selectedEpId) ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const remaining = aiState.endpoints.filter((e) => e.id !== selectedEpId);
+                    const nextActive =
+                      aiState.active_endpoint_id === selectedEpId
+                        ? remaining[0]?.id || "disabled"
+                        : aiState.active_endpoint_id;
+                    void saveAiConfig(nextActive, remaining);
+                  }}
+                >
+                  Remove Endpoint
+                </button>
+              ) : null}
+              {aiTestResult ? (
+                <span
+                  style={{
+                    fontSize: "0.82rem",
+                    color: aiTestResult.ok ? "var(--accent, #16a34a)" : "#dc2626",
+                    fontWeight: 600,
+                  }}
+                >
+                  {aiTestResult.ok ? "OK: " : "Failed: "}
+                  {aiTestResult.detail}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <div className="panel">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
           <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Invite Friends &amp; Family</h2>

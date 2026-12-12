@@ -6,6 +6,32 @@ export interface VariantSpecs {
   must_exclude?: string[];
 }
 
+export interface AiEndpointItem {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  api_format: "auto" | "ollama" | "openai";
+  has_api_key: boolean;
+  authorized_features: Record<string, boolean>;
+}
+
+export interface AiEndpointPreset {
+  preset_id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  api_format: "auto" | "ollama" | "openai";
+  requires_api_key: boolean;
+}
+
+export interface AiEndpointsState {
+  active_endpoint_id: string;
+  endpoints: AiEndpointItem[];
+  presets: AiEndpointPreset[];
+  feature_labels: Record<string, string>;
+}
+
 export interface UserProfile {
   id: number;
   username: string;

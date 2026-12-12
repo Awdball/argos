@@ -17,6 +17,7 @@ from argos.image_fetcher import fetch_product_image
 from argos.models import Listing, PriceBenchmark, ProviderGap, User, WatchItem, utcnow
 from argos.providers.browser_utils import fetch_html_curl_cffi
 from argos.providers.universal_retail import extract_product_metadata
+from argos.ai_settings import ai_feature_scope
 from argos.ollama_client import chat_json
 from argos.providers.craigslist import parse_craigslist_html
 from argos.providers.link_resolver import is_intermediary_domain, is_non_retail_source_url
@@ -303,12 +304,13 @@ async def _stage1_validate_product(
         "Fix typos if search results clearly identify the exact product."
     )
     user_prompt = f"User Input: {raw_request}\n\nSearch Evidence:\n{hits[:5]}"
-    res = await chat_json(
-        sys_prompt,
-        user_prompt,
-        settings,
-        timeout_seconds=max(45, settings.ollama_timeout_seconds),
-    )
+    with ai_feature_scope("induction"):
+        res = await chat_json(
+            sys_prompt,
+            user_prompt,
+            settings,
+            timeout_seconds=max(45, settings.ollama_timeout_seconds),
+        )
     if res and res.get("canonical_name"):
         return {
             "canonical_name": str(res["canonical_name"]).strip()[:140],
@@ -343,12 +345,13 @@ async def _stage2_classify_sector(
         'Reply ONLY with JSON: {"sector": "<tag>"}.'
     )
     snippets = [{"title": h.get("title", ""), "snippet": (h.get("snippet") or "")[:160]} for h in validation_hits[:3]]
-    res = await chat_json(
-        sys_prompt,
-        f"Product: {canonical_name}\nContext: {snippets}",
-        settings,
-        timeout_seconds=max(45, settings.ollama_timeout_seconds),
-    )
+    with ai_feature_scope("induction"):
+        res = await chat_json(
+            sys_prompt,
+            f"Product: {canonical_name}\nContext: {snippets}",
+            settings,
+            timeout_seconds=max(45, settings.ollama_timeout_seconds),
+        )
     if res and res.get("sector"):
         return str(res["sector"]).strip().lower()[:100]
     return _fallback_sector(canonical_name)
@@ -540,7 +543,8 @@ async def _stage3_research_msrp_and_targets(
         f"Used/Sold Snippets:\n{used_hits[:5]}\n\n"
         f"Local Craigslist Sample (50 mi around {settings.home_postal}):\n{cl_samples[:6]}"
     )
-    plan = await chat_json(sys_prompt, user_prompt, settings)
+    with ai_feature_scope("induction"):
+        plan = await chat_json(sys_prompt, user_prompt, settings)
     llm_succeeded = bool(plan)
     if not plan:
         plan = _fallback_research_plan(canonical_name, retail_hits, used_hits, cl_samples)
@@ -580,12 +584,13 @@ async def _stage4_discover_sector_retailers(
         "Only include retailers that actually stock this product/sector in positive contexts. "
         "Never include price trackers, coupon sites, Craigslist, eBay, or Facebook."
     )
-    res = await chat_json(
-        sys_prompt,
-        f"Product: {canonical_name} | Sector: {sector}\nForum Hits:\n{forum_hits[:5]}\nRetail Hits:\n{retail_hits[:5]}",
-        settings,
-        timeout_seconds=max(45, settings.ollama_timeout_seconds),
-    )
+    with ai_feature_scope("induction"):
+        res = await chat_json(
+            sys_prompt,
+            f"Product: {canonical_name} | Sector: {sector}\nForum Hits:\n{forum_hits[:5]}\nRetail Hits:\n{retail_hits[:5]}",
+            settings,
+            timeout_seconds=max(45, settings.ollama_timeout_seconds),
+        )
     candidates = (res or {}).get("trusted_retailers") or []
     if not isinstance(candidates, list):
         candidates = []

@@ -737,3 +737,131 @@ def test_scoring_shipping_unknown_and_landed_breakdown():
     assert ev_ok.landed_cost_usd == 180.0
     assert "$140.00 + $40.00 ship" in ev_ok.reason
 
+
+@pytest.mark.asyncio
+async def test_ai_endpoints_config_routing_feature_auth_and_admin_api(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from argos.api import create_app
+    from argos.config import Settings
+    from argos.db import init_db
+    from argos.ollama_client import chat_json
+
+    cfg = Settings(
+        database_url="sqlite:///:memory:",
+        argos_api_key="test-admin-key",
+        argos_require_auth=False,
+        enable_scheduler=False,
+    )
+    init_db(cfg.database_url)
+
+    seen_calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_calls.append({
+            "url": str(request.url),
+            "auth": request.headers.get("Authorization"),
+            "body": request.content.decode("utf-8"),
+        })
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"ok": true}'}}]},
+        )
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "argos.ollama_client.httpx.AsyncClient",
+        lambda *a, **kw: orig_client(*a, **{**kw, "transport": httpx.MockTransport(handler)}),
+    )
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        # 1. Default GET returns env local-ollama preset
+        r0 = client.get("/api/admin/ai-endpoints", headers={"X-Api-Key": "test-admin-key"})
+        assert r0.status_code == 200
+        d0 = r0.json()
+        assert d0["active_endpoint_id"] == "local-ollama"
+        assert len(d0["presets"]) >= 4
+
+        # 2. Save Google Gemini OpenAI-compat endpoint with induction=True, deal_vetting=False
+        r1 = client.put(
+            "/api/admin/ai-endpoints",
+            headers={"X-Api-Key": "test-admin-key"},
+            json={
+                "active_endpoint_id": "ep-gemini",
+                "endpoints": [
+                    {
+                        "id": "local-ollama",
+                        "name": "Local Ollama",
+                        "base_url": "http://ollama:11434",
+                        "model": "qwen3.8:27b",
+                        "api_format": "ollama",
+                        "authorized_features": {"induction": True, "deal_vetting": True},
+                    },
+                    {
+                        "id": "ep-gemini",
+                        "name": "Google Gemini",
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                        "model": "gemini-2.5-flash",
+                        "api_key": "AIza-secret-test-key",
+                        "api_format": "openai",
+                        "authorized_features": {"induction": True, "deal_vetting": False},
+                    },
+                ],
+            },
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["active_endpoint_id"] == "ep-gemini"
+        gem = next(e for e in d1["endpoints"] if e["id"] == "ep-gemini")
+        assert gem["has_api_key"] is True
+        assert "api_key" not in gem
+
+        # 3. Updating again without api_key preserves saved secret
+        r2 = client.put(
+            "/api/admin/ai-endpoints",
+            headers={"X-Api-Key": "test-admin-key"},
+            json={
+                "active_endpoint_id": "ep-gemini",
+                "endpoints": [
+                    {
+                        "id": "ep-gemini",
+                        "name": "Google Gemini Pro",
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                        "model": "gemini-2.5-pro",
+                        "api_format": "openai",
+                        "authorized_features": {"induction": True, "deal_vetting": False},
+                    }
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        assert r2.json()["endpoints"][0]["has_api_key"] is True
+
+        # 4. Test Connection endpoint uses saved key + OpenAI /chat/completions
+        r_test = client.post(
+            "/api/admin/ai-endpoints/test",
+            headers={"X-Api-Key": "test-admin-key"},
+            json={
+                "id": "ep-gemini",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "model": "gemini-2.5-pro",
+                "api_format": "openai",
+            },
+        )
+        assert r_test.status_code == 200
+        assert r_test.json()["ok"] is True
+        assert seen_calls[-1]["url"] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        assert seen_calls[-1]["auth"] == "Bearer AIza-secret-test-key"
+
+    # 5. Runtime chat_json routes authorized feature ("induction") and skips unauthorized ("deal_vetting")
+    before = len(seen_calls)
+    res_ind = await chat_json("sys", "user", cfg, feature="induction")
+    assert res_ind == {"ok": True}
+    assert len(seen_calls) == before + 1
+
+    res_vet = await chat_json("sys", "user", cfg, feature="deal_vetting")
+    assert res_vet is None
+    assert len(seen_calls) == before + 1  # zero network calls when deal_vetting unchecked!
+
+

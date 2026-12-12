@@ -3,10 +3,12 @@
 import json
 import logging
 import re
+import time
 from typing import Any, Optional
 
 import httpx
 
+from argos.ai_settings import ACTIVE_AI_FEATURE, ResolvedAiEndpoint, resolve_ai_target
 from argos.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -40,20 +42,22 @@ def extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     return None
 
 
-async def chat_json(
+async def _post_chat_request(
+    target: ResolvedAiEndpoint,
     system_prompt: str,
     user_prompt: str,
-    settings: Settings,
-    timeout_seconds: Optional[int] = None,
+    timeout: float,
 ) -> Optional[dict[str, Any]]:
-    """Send a JSON-oriented chat completion request to Ollama and return parsed dict."""
-    base = settings.ollama_base_url.rstrip("/")
-    timeout = float(timeout_seconds or settings.ollama_timeout_seconds)
-    use_native_ollama = base.endswith("/v1")
-    if use_native_ollama:
-        url = f"{base[:-3]}/api/chat"
-        payload = {
-            "model": settings.ollama_model,
+    base = target.base_url.rstrip("/")
+    headers: dict[str, str] = {}
+    if target.api_key:
+        headers["Authorization"] = f"Bearer {target.api_key}"
+
+    if target.api_format == "ollama":
+        root = base[:-3] if base.endswith("/v1") else base
+        url = f"{root}/api/chat"
+        payload: dict[str, Any] = {
+            "model": target.model,
             "stream": False,
             "think": False,
             "format": "json",
@@ -63,27 +67,95 @@ async def chat_json(
                 {"role": "user", "content": user_prompt},
             ],
         }
-    else:
-        url = f"{base}/chat/completions"
-        payload = {
-            "model": settings.ollama_model,
-            "temperature": 0.2,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-    try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
-        content = (
-            data.get("message", {}).get("content", "")
-            if use_native_ollama
-            else data["choices"][0]["message"]["content"]
-        )
+        content = data.get("message", {}).get("content", "")
         return extract_json_object(content)
-    except Exception as exc:
-        logger.warning("Ollama chat_json failed (%s): %s", settings.ollama_model, exc)
+
+    url = f"{base}/chat/completions"
+    payload = {
+        "model": target.model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(url, json=payload, headers=headers)
+        if resp.status_code == 400:
+            # Retry once without response_format for strict OpenAI-compat servers.
+            payload.pop("response_format", None)
+            resp = await client.post(url, json=payload, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+    content = data["choices"][0]["message"]["content"]
+    return extract_json_object(content)
+
+
+async def chat_json(
+    system_prompt: str,
+    user_prompt: str,
+    settings: Settings,
+    timeout_seconds: Optional[int] = None,
+    feature: Optional[str] = None,
+    endpoint_override: Optional[ResolvedAiEndpoint] = None,
+) -> Optional[dict[str, Any]]:
+    """Send a JSON-oriented chat completion request to the configured AI endpoint."""
+    effective_feature = feature if feature is not None else ACTIVE_AI_FEATURE.get()
+    target = (
+        endpoint_override
+        if endpoint_override is not None
+        else resolve_ai_target(settings, feature=effective_feature)
+    )
+    if target is None:
         return None
+    timeout = float(timeout_seconds or settings.ollama_timeout_seconds)
+    try:
+        return await _post_chat_request(target, system_prompt, user_prompt, timeout)
+    except Exception as exc:
+        logger.warning("AI chat_json failed (%s via %s): %s", target.model, target.endpoint_id, exc)
+        return None
+
+
+async def test_ai_endpoint(
+    target: ResolvedAiEndpoint,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Verify connectivity and JSON response parsing for an admin-configured AI endpoint."""
+    t0 = time.monotonic()
+    try:
+        parsed = await _post_chat_request(
+            target,
+            'Reply ONLY with JSON: {"ok": true}',
+            "ping",
+            min(float(settings.ollama_timeout_seconds), 30.0),
+        )
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        if isinstance(parsed, dict):
+            return {
+                "ok": True,
+                "latency_ms": latency_ms,
+                "model": target.model,
+                "api_format": target.api_format,
+                "detail": f"Responded with valid JSON in {latency_ms}ms.",
+            }
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "model": target.model,
+            "api_format": target.api_format,
+            "detail": "Endpoint responded, but output was not valid JSON.",
+        }
+    except Exception as exc:
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "model": target.model,
+            "api_format": target.api_format,
+            "detail": f"{type(exc).__name__}: {exc}",
+        }

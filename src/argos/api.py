@@ -18,6 +18,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from argos import __version__
+from argos.ai_settings import (
+    ResolvedAiEndpoint,
+    load_ai_endpoints_config,
+    resolve_ai_format,
+    sanitize_ai_endpoints_config,
+    save_ai_endpoints_config,
+)
+from argos.ollama_client import test_ai_endpoint
 from argos.auth import (
     SESSION_COOKIE_NAME,
     VALID_WISHLIST_VISIBILITIES,
@@ -954,6 +962,63 @@ def create_app(
             _require_admin(request, session)
             deleted = prune_inactive_invites(session, older_than_days=0)
             return {"deleted": deleted}
+
+    class AiEndpointEntryRequest(BaseModel):
+        id: str = ""
+        name: str = Field(..., min_length=1, max_length=100)
+        base_url: str = Field(default="", max_length=500)
+        model: str = Field(default="", max_length=120)
+        api_key: str = ""
+        clear_api_key: bool = False
+        api_format: str = "auto"
+        authorized_features: Dict[str, bool] = Field(default_factory=dict)
+
+    class AiEndpointsUpdateRequest(BaseModel):
+        active_endpoint_id: str = "local-ollama"
+        endpoints: List[AiEndpointEntryRequest] = Field(..., min_length=1, max_length=25)
+
+    class AiEndpointTestRequest(BaseModel):
+        id: str = ""
+        name: str = ""
+        base_url: str = Field(default="", max_length=500)
+        model: str = Field(default="", max_length=120)
+        api_key: str = ""
+        api_format: str = "auto"
+
+    @app.get("/api/admin/ai-endpoints")
+    def get_admin_ai_endpoints(request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+        return sanitize_ai_endpoints_config(load_ai_endpoints_config(cfg))
+
+    @app.put("/api/admin/ai-endpoints")
+    def put_admin_ai_endpoints(body: AiEndpointsUpdateRequest, request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+        saved = save_ai_endpoints_config(body.model_dump(), cfg)
+        return sanitize_ai_endpoints_config(saved)
+
+    @app.post("/api/admin/ai-endpoints/test")
+    async def post_admin_ai_endpoint_test(body: AiEndpointTestRequest, request: Request) -> dict:
+        with get_session() as session:
+            _require_admin(request, session)
+        current = load_ai_endpoints_config(cfg)
+        existing_ep = next((e for e in current["endpoints"] if e["id"] == body.id.strip()), None)
+        api_key = body.api_key.strip() or (existing_ep.get("api_key", "") if existing_ep else "")
+        base_url = (body.base_url.strip() or (existing_ep.get("base_url", "") if existing_ep else "") or cfg.ollama_base_url).rstrip("/")
+        model = body.model.strip() or (existing_ep.get("model", "") if existing_ep else "") or cfg.ollama_model
+        if not base_url or not model:
+            raise HTTPException(status_code=400, detail="Base URL and Model are required to test")
+        fmt = resolve_ai_format(base_url, api_key, body.api_format)
+        target = ResolvedAiEndpoint(
+            endpoint_id=body.id.strip() or "test",
+            name=body.name.strip() or model,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            api_format=fmt,
+        )
+        return await test_ai_endpoint(target, cfg)
 
     @app.delete("/api/invites/{invite_id}")
     async def revoke_invite(

@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from argos.config import Settings
 from argos.models import Listing, WatchItem, utcnow
+from argos.ai_settings import ai_feature_scope
 from argos.ollama_client import chat_json
 from argos.providers.base import RawListing
 from argos.providers.link_resolver import domain_of
@@ -387,7 +388,8 @@ async def vet_deal_with_ai(
         f"Description: {(raw.description or '')[:350]}"
         f"{outlier_warning}"
     )
-    res = await chat_json(sys_prompt, user_prompt, settings, timeout_seconds=15)
+    with ai_feature_scope("deal_vetting"):
+        res = await chat_json(sys_prompt, user_prompt, settings, timeout_seconds=15)
     if not res:
         if is_steep_outlier:
             return EvaluationResult(
