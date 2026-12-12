@@ -123,6 +123,7 @@ class FacebookBrowserProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=180,
         hot_interval_minutes=60,
+        excluded_categories=("firearms",),
     )
 
     def is_configured(self, settings: Settings) -> bool:

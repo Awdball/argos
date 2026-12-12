@@ -30,6 +30,7 @@ class EbayProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=60,
         hot_interval_minutes=20,
+        excluded_categories=("firearms",),
     )
 
     def __init__(self) -> None:

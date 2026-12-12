@@ -184,6 +184,7 @@ class CraigslistProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=60,
         hot_interval_minutes=20,
+        excluded_categories=("firearms",),
     )
 
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:

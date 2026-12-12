@@ -236,6 +236,7 @@ class SalterRacingProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=300,
         hot_interval_minutes=60,
+        categories=("automotive",),
     )
 
     def is_configured(self, settings: Settings) -> bool:

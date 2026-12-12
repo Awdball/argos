@@ -145,6 +145,7 @@ class HolleyRefurbProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=240,
         hot_interval_minutes=60,
+        categories=("automotive",),
     )
 
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:

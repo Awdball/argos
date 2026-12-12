@@ -120,6 +120,7 @@ class BestBuyBrowserProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=360,
         hot_interval_minutes=90,
+        categories=("electronics", "computers", "gaming", "appliances", "lego"),
     )
 
     def is_configured(self, settings: Settings) -> bool:

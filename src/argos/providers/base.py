@@ -21,6 +21,8 @@ class ProviderCapabilities:
     estimated_cost_per_call_usd: float = 0.0
     normal_interval_minutes: int = 60
     hot_interval_minutes: int = 20
+    categories: tuple[str, ...] = ("*",)
+    excluded_categories: tuple[str, ...] = ()
 
 
 @dataclass

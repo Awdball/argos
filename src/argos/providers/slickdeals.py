@@ -150,6 +150,7 @@ class SlickdealsProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=180,
         hot_interval_minutes=60,
+        excluded_categories=("firearms",),
     )
 
     async def _verify_live_deal(self, client: httpx.AsyncClient, listing: RawListing) -> bool:

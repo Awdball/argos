@@ -21,7 +21,7 @@ from argos.ai_settings import ai_feature_scope
 from argos.ollama_client import chat_json
 from argos.providers.craigslist import parse_craigslist_html
 from argos.providers.link_resolver import is_intermediary_domain, is_non_retail_source_url
-from argos.providers.registry import default_active_providers
+from argos.providers.registry import default_active_providers, select_providers_for_item
 from argos.providers.stock_page import fetch_stock_page
 from argos.providers.web_search import search_web
 
@@ -577,8 +577,14 @@ async def _stage4_discover_sector_retailers(
     forum_hits = await search_web(
         f"{canonical_name} best place to buy reddit OR forum", settings, max_results=5
     )
+    dealer_hits = await search_web(
+        f"{canonical_name} authorized dealer OR retailer OR in stock", settings, max_results=5
+    )
+    community_hits = forum_hits + [
+        h for h in dealer_hits if h.get("url") not in {f.get("url") for f in forum_hits}
+    ]
     sys_prompt = (
-        "Given community/forum discussions and retail hits for a validated product and sector, "
+        "Given community/forum discussions, dealer/stockist results, and retail hits for a validated product and sector, "
         "return ONLY JSON: "
         '{"trusted_retailers": [{"name": "...", "domain": "example.com", "notes": "...", "uncommon": true|false}]}. '
         "Only include retailers that actually stock this product/sector in positive contexts. "
@@ -587,7 +593,7 @@ async def _stage4_discover_sector_retailers(
     with ai_feature_scope("induction"):
         res = await chat_json(
             sys_prompt,
-            f"Product: {canonical_name} | Sector: {sector}\nForum Hits:\n{forum_hits[:5]}\nRetail Hits:\n{retail_hits[:5]}",
+            f"Product: {canonical_name} | Sector: {sector}\nCommunity & Dealer Hits:\n{community_hits[:8]}\nRetail Hits:\n{retail_hits[:5]}",
             settings,
             timeout_seconds=max(45, settings.ollama_timeout_seconds),
         )
@@ -798,6 +804,11 @@ async def induct_item(
     trusted_retailers = _merge_default_retailers(trusted_retailers, category)
 
     item_name = str(plan.get("name") or raw_request)[:255]
+    resolved_providers = plan.get("active_providers") or select_providers_for_item(
+        category=category,
+        item_text=f"{item_name} {raw_request}",
+        has_watch_url=bool(clean_watch_url),
+    )
     item_queries = [str(q) for q in (plan.get("search_queries") or [short_q])][:5]
     image_meta: Dict[str, Any] = {"image_url": "", "image_data": None, "image_mime": ""}
     if fetch_image:
@@ -826,7 +837,7 @@ async def induct_item(
             item.used_deal_target_usd = used_target
             item.deal_likelihood = str(plan.get("deal_likelihood") or "")
             item.trusted_retailers = trusted_retailers
-            item.active_providers = plan.get("active_providers") or default_active_providers()
+            item.active_providers = resolved_providers
             item.radius_miles = radius
             item.watch_mode = mode
             item.watch_url = clean_watch_url
@@ -853,7 +864,7 @@ async def induct_item(
                 used_deal_target_usd=used_target,
                 deal_likelihood=str(plan.get("deal_likelihood") or ""),
                 trusted_retailers=trusted_retailers,
-                active_providers=plan.get("active_providers") or default_active_providers(),
+                active_providers=resolved_providers,
                 radius_miles=radius,
                 is_hot=is_hot,
                 watch_mode=mode,

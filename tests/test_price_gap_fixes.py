@@ -1028,4 +1028,43 @@ async def test_named_availability_hunt_induction_and_scoring(tmp_path, monkeypat
         assert ev_snippet.reason == "unverified_availability_in_stock"
 
 
+def test_smart_provider_selection_by_vertical():
+    """Providers are filtered automatically by business vertical and policy exclusions."""
+    from argos.providers.registry import select_providers_for_item
+
+    # 1. Firearms: keep universal_retail (dealers), reddit_classifieds, stock_page (when URL set); exclude auto/home/banned marketplaces
+    rifle_provs = select_providers_for_item(
+        category="firearms",
+        item_text="Grey Birch Manufacturing Disco Chicken .22LR 12.5",
+        has_watch_url=True,
+    )
+    assert set(rifle_provs) == {"stock_page", "universal_retail", "reddit_classifieds"}
+
+    # 2. Toys without watch_url: exclude automotive/home/electronics-only & stock_page
+    toy_provs = select_providers_for_item(
+        category="toys",
+        item_text="NeeDoh Dream Drop",
+        has_watch_url=False,
+    )
+    assert "universal_retail" in toy_provs
+    assert "ebay" in toy_provs
+    assert "woot" in toy_provs
+    for unwanted in ("autozone", "holley_refurb", "salterracing", "homedepot", "bestbuy_browser", "stock_page"):
+        assert unwanted not in toy_provs
+
+    # 3. Automotive parts: include automotive specialty providers, exclude bestbuy_browser
+    auto_provs = select_providers_for_item(
+        category="automotive",
+        item_text="Holley 20-370 Small Block Ford Accessory Drive",
+        has_watch_url=False,
+    )
+    assert "holley_refurb" in auto_provs
+    assert "salterracing" in auto_provs
+    assert "autozone" in auto_provs
+    assert "universal_retail" in auto_provs
+    assert "bestbuy_browser" not in auto_provs
+    assert "stock_page" not in auto_provs
+
+
+
 

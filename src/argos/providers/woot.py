@@ -51,6 +51,8 @@ class WootProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=360,
         hot_interval_minutes=120,
+        categories=("electronics", "computers", "tools", "home_improvement", "appliances", "toys", "outdoor", "apparel", "general"),
+        excluded_categories=("firearms",),
     )
 
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:

@@ -152,6 +152,7 @@ class HomedepotProvider(BaseProvider):
         estimated_cost_per_call_usd=0.0,
         normal_interval_minutes=360,
         hot_interval_minutes=120,
+        categories=("tools", "home_improvement", "appliances", "outdoor", "automotive"),
     )
 
     def is_configured(self, settings: Settings) -> bool:
