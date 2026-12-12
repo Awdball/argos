@@ -869,7 +869,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                 <input
                   id="ai-ep-model"
                   type="text"
-                  placeholder="gemini-2.5-flash"
+                  placeholder="gemini-3-flash-preview"
                   value={epModel}
                   onChange={(e) => setEpModel(e.target.value)}
                 />
