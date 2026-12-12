@@ -854,6 +854,37 @@ async def test_ai_endpoints_config_routing_feature_auth_and_admin_api(monkeypatc
         assert seen_calls[-1]["url"] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         assert seen_calls[-1]["auth"] == "Bearer AIza-secret-test-key"
 
+        # 6. Saving as a new named preset clones the saved API key cleanly
+        r_clone = client.put(
+            "/api/admin/ai-endpoints",
+            headers={"X-Api-Key": "test-admin-key"},
+            json={
+                "active_endpoint_id": "ep-gemini",
+                "endpoints": [
+                    {
+                        "id": "ep-gemini",
+                        "name": "Google Gemini Pro",
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                        "model": "gemini-2.5-pro",
+                        "api_format": "openai",
+                        "authorized_features": {"induction": True, "deal_vetting": False},
+                    },
+                    {
+                        "id": "ep-gemini-flash",
+                        "name": "Google Gemini Flash",
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                        "model": "gemini-2.5-flash",
+                        "api_format": "openai",
+                        "clone_key_from_id": "ep-gemini",
+                        "authorized_features": {"induction": True, "deal_vetting": True},
+                    },
+                ],
+            },
+        )
+        assert r_clone.status_code == 200
+        cloned = next(e for e in r_clone.json()["endpoints"] if e["id"] == "ep-gemini-flash")
+        assert cloned["has_api_key"] is True
+
     # 5. Runtime chat_json routes authorized feature ("induction") and skips unauthorized ("deal_vetting")
     before = len(seen_calls)
     res_ind = await chat_json("sys", "user", cfg, feature="induction")

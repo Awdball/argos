@@ -970,6 +970,7 @@ def create_app(
         model: str = Field(default="", max_length=120)
         api_key: str = ""
         clear_api_key: bool = False
+        clone_key_from_id: str = ""
         api_format: str = "auto"
         authorized_features: Dict[str, bool] = Field(default_factory=dict)
 

@@ -169,10 +169,13 @@ def save_ai_endpoints_config(
             ep_id = str(ep.get("id") or "").strip() or f"ep-{uuid.uuid4().hex[:8]}"
             clear_key = bool(ep.get("clear_api_key", False))
             provided_key = str(ep.get("api_key") or "").strip()
+            clone_from = str(ep.get("clone_key_from_id") or "").strip()
             if clear_key:
                 final_key = ""
             elif provided_key:
                 final_key = provided_key
+            elif clone_from and clone_from in existing_keys:
+                final_key = existing_keys.get(clone_from, "")
             else:
                 final_key = existing_keys.get(ep_id, "")
             merged_eps.append({**ep, "id": ep_id, "api_key": final_key})

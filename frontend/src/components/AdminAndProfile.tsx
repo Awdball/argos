@@ -669,42 +669,39 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
 
   const inactiveInviteCount = invites.filter((i) => !i.is_active).length;
 
-  async function saveAiConfig(nextActiveId?: string, overrideEndpoints?: AiEndpointsState["endpoints"]) {
+  async function saveAiConfig(
+    nextActiveId?: string,
+    overrideEndpoints?: AiEndpointsState["endpoints"],
+    saveAsNew: boolean = false
+  ) {
     if (!aiState) return;
     setAiSaving(true);
     try {
+      const targetId = saveAsNew ? `ep-${Date.now().toString(36)}` : selectedEpId;
       const activeId = nextActiveId ?? aiState.active_endpoint_id;
       const baseList = overrideEndpoints ?? aiState.endpoints;
-      const exists = baseList.some((e) => e.id === selectedEpId);
+      const exists = !saveAsNew && baseList.some((e) => e.id === targetId);
+      const cloneSourceId =
+        saveAsNew && !epKeyDirty && !epClearKey && baseList.some((e) => e.id === selectedEpId)
+          ? selectedEpId
+          : "";
+      const draftEntry = {
+        id: targetId,
+        name: epName.trim() || "Custom Preset",
+        base_url: epBaseUrl.trim(),
+        model: epModel.trim(),
+        api_format: epFormat,
+        authorized_features: epFeatures,
+        ...(epKeyDirty ? { api_key: epApiKey.trim(), clear_api_key: epClearKey } : {}),
+        ...(cloneSourceId ? { clone_key_from_id: cloneSourceId } : {}),
+      };
+
       const updatedList =
-        activeId === "disabled" && overrideEndpoints === undefined && selectedEpId === "disabled"
+        activeId === "disabled" && overrideEndpoints === undefined && targetId === "disabled"
           ? baseList
           : exists
-            ? baseList.map((ep) =>
-                ep.id === selectedEpId
-                  ? {
-                      ...ep,
-                      name: epName.trim() || ep.name,
-                      base_url: epBaseUrl.trim(),
-                      model: epModel.trim(),
-                      api_format: epFormat,
-                      authorized_features: epFeatures,
-                      ...(epKeyDirty ? { api_key: epApiKey.trim(), clear_api_key: epClearKey } : {}),
-                    }
-                  : ep
-              )
-            : [
-                ...baseList,
-                {
-                  id: selectedEpId,
-                  name: epName.trim() || "Custom Endpoint",
-                  base_url: epBaseUrl.trim(),
-                  model: epModel.trim(),
-                  api_format: epFormat,
-                  authorized_features: epFeatures,
-                  ...(epApiKey.trim() ? { api_key: epApiKey.trim() } : {}),
-                },
-              ];
+            ? baseList.map((ep) => (ep.id === targetId ? { ...ep, ...draftEntry } : ep))
+            : [...baseList, draftEntry];
 
       const res = await apiJson<AiEndpointsState>("/api/admin/ai-endpoints", {
         method: "PUT",
@@ -714,11 +711,11 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
         }),
       });
       setAiState(res);
-      const editTarget = res.endpoints.some((e) => e.id === selectedEpId)
-        ? selectedEpId
+      const editTarget = res.endpoints.some((e) => e.id === targetId)
+        ? targetId
         : res.endpoints[0]?.id || "local-ollama";
       syncEditorFromEndpoint(res, editTarget);
-      notify("AI endpoint configuration saved.");
+      notify(saveAsNew ? `Saved new preset "${epName.trim() || "Custom Preset"}".` : "AI preset configuration saved.");
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to save AI configuration");
     } finally {
@@ -817,7 +814,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
             </div>
 
             <div className="field" style={{ marginBottom: 0 }}>
-              <label htmlFor="ai-edit-select">Configure Saved Endpoint</label>
+              <label htmlFor="ai-edit-select">Saved Named Presets</label>
               <select
                 id="ai-edit-select"
                 value={aiState.endpoints.some((e) => e.id === selectedEpId) ? selectedEpId : "__new__"}
@@ -833,7 +830,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                   </option>
                 ))}
                 {!aiState.endpoints.some((e) => e.id === selectedEpId) ? (
-                  <option value="__new__">* New: {epName || "Custom Endpoint"}</option>
+                  <option value="__new__">* New: {epName || "Custom Preset"}</option>
                 ) : null}
               </select>
             </div>
@@ -842,7 +839,7 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
           <div style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "0.85rem" }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.75rem" }}>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="ai-ep-name">Endpoint Name</label>
+                <label htmlFor="ai-ep-name">Preset Name</label>
                 <input id="ai-ep-name" type="text" value={epName} onChange={(e) => setEpName(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
@@ -933,7 +930,23 @@ export function AdminView({ dashboard, onRefresh, notify }: AdminViewProps) {
                 disabled={aiSaving || !epName.trim()}
                 onClick={() => void saveAiConfig(selectedEpId)}
               >
-                {aiSaving ? "Saving..." : "Save & Activate Endpoint"}
+                {aiSaving ? "Saving..." : "Save & Activate"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={aiSaving || !epName.trim()}
+                onClick={() => void saveAiConfig(aiState.active_endpoint_id)}
+              >
+                Save Preset
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={aiSaving || !epName.trim()}
+                onClick={() => void saveAiConfig(aiState.active_endpoint_id, undefined, true)}
+              >
+                Save as New Preset
               </button>
               <button
                 type="button"
