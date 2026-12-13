@@ -524,7 +524,7 @@ async def run_provider_for_item(
         # Re-verify up to 3 older active listings from this provider that weren't refreshed in this scan
         # so dead/deleted/sold links are automatically retired to quiesced_expired.
         stale_candidates: List[tuple[int, str]] = []
-        if result.error is None and provider_name not in ("stock_page", "facebook_browser"):
+        if result.error is None and provider_name != "stock_page":
             seen_ext_ids = {raw.external_id for raw, _ in evaluated}
             stale_rows = session.scalars(
                 select(Listing)
@@ -584,6 +584,16 @@ async def run_provider_for_item(
         expired_ids: List[tuple[int, str]] = []
         for stale_id, stale_url in stale_candidates:
             try:
+                if provider_name == "facebook_browser":
+                    from argos.providers.facebook_browser import check_facebook_listing_live
+
+                    fb_live = await asyncio.wait_for(
+                        check_facebook_listing_live(stale_url, eff_settings),
+                        timeout=30.0,
+                    )
+                    if fb_live is False:
+                        expired_ids.append((stale_id, "expired_on_recheck:fb_unavailable"))
+                    continue
                 st_code, st_html, st_final = await fetch_vendor_page_html(stale_url)
                 if _looks_dead(st_code, st_html):
                     expired_ids.append((stale_id, f"expired_on_recheck:{st_code or 'dead'}"))

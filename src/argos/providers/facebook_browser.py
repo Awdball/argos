@@ -18,6 +18,7 @@ from argos.providers.browser_utils import (
     get_async_playwright,
     is_browser_available,
     launch_stealth_chromium,
+    stealth_browser_session,
 )
 from argos.providers.registry import register_provider
 
@@ -107,6 +108,55 @@ def parse_facebook_marketplace_cards(
             )
         )
     return listings
+
+
+_FB_DEAD_MARKERS = (
+    "this listing isn't available anymore",
+    "listing isn't available anymore",
+    "this content isn't available right now",
+    "this listing is no longer available",
+    "page isn't available",
+    "marked as sold",
+)
+
+
+async def check_facebook_listing_live(url: str, settings: Settings) -> Optional[bool]:
+    """Return False if a Facebook Marketplace item is sold/unavailable, True if live, None if inconclusive."""
+    if not is_browser_available() or not (url or "").startswith(("http://", "https://")):
+        return None
+    async_pw, using_patchright = get_async_playwright()
+    async with BROWSER_LOCK, async_pw() as p:
+        async with stealth_browser_session(p, cdp_url=settings.chromium_cdp_url) as (browser, _is_remote):
+            ctx_kwargs: Dict[str, Any] = {
+                "viewport": {"width": 1440, "height": 900},
+                "timezone_id": "America/Chicago",
+                "locale": "en-US",
+            }
+            state_path = (settings.facebook_storage_state_path or "").strip()
+            if state_path and os.path.exists(state_path):
+                ctx_kwargs["storage_state"] = state_path
+            context = await browser.new_context(**ctx_kwargs)
+            try:
+                if not using_patchright and not _is_remote:
+                    await context.add_init_script(_STEALTH_INIT_JS)
+                page = await context.new_page()
+                await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                await asyncio.sleep(2.5)
+                text = await page.evaluate("() => (document.body && document.body.innerText || '').slice(0, 4000)")
+                low = (text or "").lower()
+                if any(m in low for m in _FB_DEAD_MARKERS):
+                    return False
+                if "log in" in low and "marketplace" not in low:
+                    return None
+                return True if "$" in low else None
+            except Exception as exc:
+                logger.debug("Facebook live check failed for %s: %s", url, exc)
+                return None
+            finally:
+                try:
+                    await asyncio.wait_for(context.close(), timeout=10.0)
+                except Exception:
+                    pass
 
 
 @register_provider
