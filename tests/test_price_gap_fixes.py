@@ -1323,6 +1323,19 @@ async def test_ram_capacity_mismatch_and_secondhand_dead_link_verification(monke
     assert ev_bad.passed is False
     assert ev_bad.reason == "wrong_capacity:16gb"
 
+    alt_4x16 = RawListing(
+        provider="ebay",
+        external_id="alt-4x16",
+        url="https://www.ebay.com/itm/336940323321",
+        title="Crucial 16GB DDR4 SDRAM PC4-2133 Memory Module (CT16G4DFD8213) x 4 (Total 64GB)",
+        price_usd=239.0,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_alt = evaluate_listing(alt_4x16, ram_item, cfg)
+    assert ev_alt.passed is False
+    assert ev_alt.reason == "wrong_kit_geometry:4x16gb"
+
     # 2. Craigslist deleted posting -> rejected by verify_deal_at_vendor
     cl_listing = RawListing(
         provider="craigslist",

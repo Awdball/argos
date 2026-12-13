@@ -238,6 +238,7 @@ _SERVER_ECC_RE = re.compile(
     re.I,
 )
 _KIT_GEOM_RE = re.compile(r"\b(\d+)\s*x\s*(\d+)\s*gb\b", re.I)
+_ALT_KIT_GEOM_RE = re.compile(r"\b(\d+)\s*gb\b.{0,80}?\bx\s*(\d+)\b", re.I)
 _CAP_GB_RE = re.compile(r"\b(\d+)\s*gb\b", re.I)
 _RAM_DDR4_SPEED_RE = re.compile(
     r"\b(?:ddr4[-\s]?(\d{4})|(\d{4})\s*mhz|pc4[-\s]?(\d{5}))\b",
@@ -256,6 +257,8 @@ def _check_kit_and_memory_guards(hay: str, item_text_lc: str, title_lc: str = ""
     if req_geom:
         req_count, req_size = int(req_geom.group(1)), int(req_geom.group(2))
         found_geoms = [(int(m.group(1)), int(m.group(2))) for m in _KIT_GEOM_RE.finditer(hay)]
+        for m in _ALT_KIT_GEOM_RE.finditer(hay):
+            found_geoms.append((int(m.group(2)), int(m.group(1))))
         if found_geoms and (req_count, req_size) not in found_geoms:
             c0, s0 = found_geoms[0]
             return f"wrong_kit_geometry:{c0}x{s0}gb"
