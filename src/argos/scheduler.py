@@ -521,6 +521,28 @@ async def run_provider_for_item(
         if demoted_ids:
             pending_alerts = [(lid, rsn) for (lid, rsn) in pending_alerts if lid not in demoted_ids]
 
+        # Re-verify up to 3 older active listings from this provider that weren't refreshed in this scan
+        # so dead/deleted/sold links are automatically retired to quiesced_expired.
+        stale_candidates: List[tuple[int, str]] = []
+        if result.error is None and provider_name not in ("stock_page", "facebook_browser"):
+            seen_ext_ids = {raw.external_id for raw, _ in evaluated}
+            stale_rows = session.scalars(
+                select(Listing)
+                .where(
+                    Listing.watch_item_id == item.id,
+                    Listing.provider == provider_name,
+                    Listing.state.in_(("new", "notified")),
+                    Listing.last_seen_at < (now - timedelta(hours=6)),
+                )
+                .order_by(Listing.last_seen_at.asc())
+                .limit(5)
+            ).all()
+            for sr in stale_rows:
+                if sr.external_id not in seen_ext_ids and sr.url:
+                    stale_candidates.append((sr.id, sr.url))
+                if len(stale_candidates) >= 3:
+                    break
+
         run_state = session.scalar(
             select(ProviderRunState).where(
                 ProviderRunState.watch_item_id == item.id,
@@ -554,6 +576,31 @@ async def run_provider_for_item(
                 if msg_id is not None:
                     listing.telegram_message_id = msg_id
         sent_count += 1
+
+    if stale_candidates:
+        from argos.providers.stock_page import parse_stock_page
+        from argos.providers.vendor_verifier import _looks_dead, fetch_vendor_page_html
+
+        expired_ids: List[tuple[int, str]] = []
+        for stale_id, stale_url in stale_candidates:
+            try:
+                st_code, st_html, st_final = await fetch_vendor_page_html(stale_url)
+                if _looks_dead(st_code, st_html):
+                    expired_ids.append((stale_id, f"expired_on_recheck:{st_code or 'dead'}"))
+                elif st_code == 200 and st_html:
+                    parsed_st = parse_stock_page(st_html, st_final or stale_url)
+                    if parsed_st.in_stock is False:
+                        expired_ids.append((stale_id, "expired_on_recheck:out_of_stock"))
+            except Exception as exc:
+                logger.debug("Stale link recheck error for listing %s: %s", stale_id, exc)
+        if expired_ids:
+            with get_session() as session:
+                for exp_id, exp_reason in expired_ids:
+                    row = session.get(Listing, exp_id)
+                    if row and row.state in ("new", "notified"):
+                        row.state = "quiesced_expired"
+                        row.deal_reason = exp_reason
+                        row.last_seen_at = utcnow()
 
     return {
         "provider": provider_name,

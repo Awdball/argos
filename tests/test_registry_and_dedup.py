@@ -143,6 +143,11 @@ async def test_scheduler_dedup_across_runs(tmp_path, monkeypatch):
 
     monkeypatch.setattr("argos.scheduler.get_provider", lambda name: StubProvider() if name == "craigslist" else None)
 
+    async def fake_verify(raw, watch_item, eval_res, settings, client=None):
+        return True, eval_res.reason, eval_res
+
+    monkeypatch.setattr("argos.scheduler.verify_deal_at_vendor", fake_verify)
+
     with get_session() as session:
         item = WatchItem(
             name="Holley 750 4150",

@@ -29,7 +29,8 @@ _STRICT_VERIFY_PROVIDERS = frozenset({"slickdeals", "woot", "universal_retail"})
 _DEDICATED_STORE_PROVIDERS = frozenset(
     {"autozone", "homedepot", "holley_refurb", "salterracing", "bestbuy_browser", "costco_browser"}
 )
-_EXEMPT_PROVIDERS = frozenset({"stock_page", "craigslist", "ebay", "facebook_browser"})
+_SECONDHAND_VERIFY_PROVIDERS = frozenset({"craigslist", "ebay"})
+_EXEMPT_PROVIDERS = frozenset({"stock_page", "facebook_browser"})
 
 _DEAD_PAGE_MARKERS = (
     "<title>404",
@@ -38,6 +39,16 @@ _DEAD_PAGE_MARKERS = (
     "we're sorry, we couldn't find",
     "item is no longer available",
     "this product is no longer available",
+    "this posting has been deleted",
+    "this posting has expired",
+    "posting has been removed",
+    "this listing was ended",
+    "this listing has ended",
+    "listing has ended",
+    "sold out",
+    "currently unavailable",
+    "deal has expired",
+    "this deal is expired",
 )
 
 
@@ -124,7 +135,7 @@ async def verify_deal_at_vendor(
     if not eval_res.passed:
         return False, eval_res.reason, eval_res
 
-    if raw.provider in _EXEMPT_PROVIDERS or getattr(watch_item, "watch_mode", "deal") == "in_stock":
+    if raw.provider in _EXEMPT_PROVIDERS:
         return True, eval_res.reason, eval_res
 
     if raw.provider == "reddit_classifieds" and raw.market_type == "secondhand":
@@ -146,13 +157,13 @@ async def verify_deal_at_vendor(
     resolved = await resolve_and_validate_url(target_url, client=client)
     if resolved:
         target_url = resolved
-    if is_non_retail_source_url(target_url):
+    if raw.provider not in _SECONDHAND_VERIFY_PROVIDERS and is_non_retail_source_url(target_url):
         raw.is_verified = False
         return False, "vendor_non_retail_destination", EvaluationResult(False, eval_res.landed_cost_usd, 0.0, "vendor_non_retail_destination")
 
     status, html, final_url = await fetch_vendor_page_html(target_url, client=client)
     final_clean = clean_retailer_url(final_url or target_url)
-    if is_non_retail_source_url(final_clean):
+    if raw.provider not in _SECONDHAND_VERIFY_PROVIDERS and is_non_retail_source_url(final_clean):
         raw.is_verified = False
         return False, "vendor_non_retail_redirect", EvaluationResult(False, eval_res.landed_cost_usd, 0.0, "vendor_non_retail_redirect")
 
@@ -161,8 +172,10 @@ async def verify_deal_at_vendor(
         return False, f"vendor_dead_page:{status}", EvaluationResult(False, eval_res.landed_cost_usd, 0.0, f"vendor_dead_page:{status}")
 
     if status != 200 or not html:
-        if not strict_required and raw.provider in _DEDICATED_STORE_PROVIDERS and getattr(raw, "is_verified", True):
-            # Dedicated storefront scraper already loaded this direct store product URL; allow WAF challenge on plain httpx
+        if not strict_required and (
+            raw.provider in _DEDICATED_STORE_PROVIDERS or raw.provider in _SECONDHAND_VERIFY_PROVIDERS
+        ) and getattr(raw, "is_verified", True):
+            # Dedicated storefront / eBay API already validated this URL; allow WAF challenge on plain httpx
             raw.url = final_clean
             return True, eval_res.reason, eval_res
         raw.is_verified = False
@@ -176,6 +189,30 @@ async def verify_deal_at_vendor(
     if in_stock is False:
         raw.is_verified = False
         return False, "vendor_out_of_stock", EvaluationResult(False, eval_res.landed_cost_usd, 0.0, "vendor_out_of_stock")
+
+    if raw.provider in _SECONDHAND_VERIFY_PROVIDERS:
+        # Secondhand pages are checked for liveness and title match without overwriting asking price from body text.
+        if vendor_title and len(vendor_title) >= 4:
+            title_check = RawListing(
+                provider=raw.provider,
+                external_id=raw.external_id,
+                url=final_clean,
+                title=vendor_title[:250],
+                price_usd=raw.price_usd,
+                shipping_usd=raw.shipping_usd,
+                condition=raw.condition,
+                description=raw.description,
+                location_text=raw.location_text,
+                market_type=raw.market_type,
+                is_verified=True,
+            )
+            re_title = evaluate_listing(title_check, watch_item, settings)
+            if not re_title.passed:
+                raw.is_verified = False
+                reason = f"vendor_page_rejected:{re_title.reason}"
+                return False, reason, EvaluationResult(False, re_title.landed_cost_usd, re_title.deal_score, reason)
+        raw.url = final_clean
+        return True, f"{eval_res.reason} [live link verified]", eval_res
 
     if vendor_price is None or vendor_price <= 0:
         if strict_required:

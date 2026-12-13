@@ -238,6 +238,7 @@ _SERVER_ECC_RE = re.compile(
     re.I,
 )
 _KIT_GEOM_RE = re.compile(r"\b(\d+)\s*x\s*(\d+)\s*gb\b", re.I)
+_CAP_GB_RE = re.compile(r"\b(\d+)\s*gb\b", re.I)
 _RAM_DDR4_SPEED_RE = re.compile(
     r"\b(?:ddr4[-\s]?(\d{4})|(\d{4})\s*mhz|pc4[-\s]?(\d{5}))\b",
     re.I,
@@ -249,7 +250,7 @@ _RAM_DDR5_SPEED_RE = re.compile(
 _RAM_CL_RE = re.compile(r"\bcl?\s*(\d{2})\b", re.I)
 
 
-def _check_kit_and_memory_guards(hay: str, item_text_lc: str) -> Optional[str]:
+def _check_kit_and_memory_guards(hay: str, item_text_lc: str, title_lc: str = "") -> Optional[str]:
     """Reject mismatched kit geometries (e.g. 4x16GB when 2x32GB wanted) and server/ECC RAM."""
     req_geom = _KIT_GEOM_RE.search(item_text_lc)
     if req_geom:
@@ -260,6 +261,17 @@ def _check_kit_and_memory_guards(hay: str, item_text_lc: str) -> Optional[str]:
             return f"wrong_kit_geometry:{c0}x{s0}gb"
 
     is_ram = any(t in item_text_lc for t in ("ddr4", "ddr5", "udimm", "ram"))
+    if is_ram and title_lc:
+        # If the item specifies a total RAM capacity (e.g. 64GB) and the listing title
+        # states a different capacity (e.g. 16GB) without matching the kit or total, reject.
+        req_caps = [int(m.group(1)) for m in _CAP_GB_RE.finditer(item_text_lc)]
+        if req_caps:
+            total_req_gb = max(req_caps)
+            title_caps = [int(m.group(1)) for m in _CAP_GB_RE.finditer(title_lc)]
+            title_geoms = [(int(m.group(1)), int(m.group(2))) for m in _KIT_GEOM_RE.finditer(title_lc)]
+            has_matching_geom = bool(req_geom and (int(req_geom.group(1)), int(req_geom.group(2))) in title_geoms)
+            if title_caps and total_req_gb not in title_caps and not has_matching_geom:
+                return f"wrong_capacity:{title_caps[0]}gb"
     cleaned_req = re.sub(r"\b(?:non|not|no)[-\s]+ecc\b", "", item_text_lc)
     wants_server = bool(
         re.search(r"\b(?:ecc|rdimm|lrdimm|server|registered)\b", cleaned_req)
@@ -442,7 +454,7 @@ def evaluate_listing(
             if acc_term not in item_text_lc and _contains_term(hay, acc_term):
                 return EvaluationResult(False, landed, 0.0, f"accessory_or_part:{acc_term}")
 
-        km_err = _check_kit_and_memory_guards(hay, item_text_lc)
+        km_err = _check_kit_and_memory_guards(hay, item_text_lc, title_lc=title.lower())
         if km_err:
             return EvaluationResult(False, landed, 0.0, km_err)
 

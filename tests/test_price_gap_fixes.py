@@ -1287,6 +1287,92 @@ async def test_scheduler_provider_timeout_does_not_wedge(tmp_path, monkeypatch):
     assert "timed out" in (res.get("error") or "")
 
 
+@pytest.mark.asyncio
+async def test_ram_capacity_mismatch_and_secondhand_dead_link_verification(monkeypatch):
+    """Reject 16GB title matches on 64GB watches and verify eBay/Craigslist dead/ended links."""
+    from argos.config import Settings
+    from argos.models import WatchItem
+    from argos.providers.base import RawListing
+    from argos.providers.vendor_verifier import verify_deal_at_vendor
+    from argos.scoring import evaluate_listing
+
+    cfg = Settings(enable_telegram=False, enable_scheduler=False)
+    ram_item = WatchItem(
+        name="64GB (2x32GB) DDR4 UDIMM RAM Kit",
+        raw_request="64GB (2x32GB) DDR4 Non-ECC Unbuffered UDIMM Desktop RAM",
+        watch_mode="deal",
+        retail_baseline_usd=380.0,
+        new_deal_target_usd=350.0,
+        used_deal_target_usd=320.0,
+        required_tokens=["ddr4", "64gb|2x32gb"],
+        negative_keywords=[],
+    )
+
+    # 1. Title says 16GB while description mentions 64GB -> rejected by scoring
+    wrong_cap = RawListing(
+        provider="ebay",
+        external_id="16gb-1",
+        url="https://www.ebay.com/itm/336940323321",
+        title="Crucial 16GB DDR4 SDRAM PC4-2133 Memory Module",
+        description="Supports 64GB total system RAM",
+        price_usd=239.0,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_bad = evaluate_listing(wrong_cap, ram_item, cfg)
+    assert ev_bad.passed is False
+    assert ev_bad.reason == "wrong_capacity:16gb"
+
+    # 2. Craigslist deleted posting -> rejected by verify_deal_at_vendor
+    cl_listing = RawListing(
+        provider="craigslist",
+        external_id="cl-dead",
+        url="https://dallas.craigslist.org/dal/sop/d/dead/12345.html",
+        title="G.Skill 64GB (2x32GB) DDR4-3600",
+        price_usd=220.0,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_cl = evaluate_listing(cl_listing, ram_item, cfg)
+    assert ev_cl.passed is True
+
+    async def fake_resolve(url, client=None):
+        return url
+
+    async def fake_fetch_dead_cl(url, client=None):
+        return 200, "<html><body><h2>This posting has been deleted by its author.</h2></body></html>", url
+
+    monkeypatch.setattr("argos.providers.vendor_verifier.resolve_and_validate_url", fake_resolve)
+    monkeypatch.setattr("argos.providers.vendor_verifier.fetch_vendor_page_html", fake_fetch_dead_cl)
+    ok_cl, rsn_cl, ev_cl_after = await verify_deal_at_vendor(cl_listing, ram_item, ev_cl, cfg)
+    assert ok_cl is False
+    assert rsn_cl.startswith("vendor_dead_page:")
+    assert ev_cl_after.passed is False
+
+    # 3. eBay ended listing -> rejected by verify_deal_at_vendor
+    eb_listing = RawListing(
+        provider="ebay",
+        external_id="eb-dead",
+        url="https://www.ebay.com/itm/999999",
+        title="G.Skill 64GB (2x32GB) DDR4-3600",
+        price_usd=240.0,
+        condition="used",
+        market_type="secondhand",
+    )
+    ev_eb = evaluate_listing(eb_listing, ram_item, cfg)
+    assert ev_eb.passed is True
+
+    async def fake_fetch_ended_eb(url, client=None):
+        return 200, "<html><body><div>This listing was ended by the seller because the item is no longer available.</div></body></html>", url
+
+    monkeypatch.setattr("argos.providers.vendor_verifier.fetch_vendor_page_html", fake_fetch_ended_eb)
+    ok_eb, rsn_eb, ev_eb_after = await verify_deal_at_vendor(eb_listing, ram_item, ev_eb, cfg)
+    assert ok_eb is False
+    assert rsn_eb.startswith("vendor_dead_page:")
+    assert ev_eb_after.passed is False
+
+
+
 
 
 
