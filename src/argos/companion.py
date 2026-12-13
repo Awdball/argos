@@ -35,6 +35,7 @@ _SUPPRESSED_STATES = {
     "quiesced_distance",
     "quiesced_expired",
     "quiesced_false_positive",
+    "quiesced_outcompeted",
     "bought",
 }
 
@@ -379,6 +380,8 @@ def build_item_companion_view(
         if not is_secondhand:
             continue
         if _is_listing_suppressed(lst, now_dt):
+            continue
+        if lst.state == "ignored" and not (lst.deal_reason or "").startswith("above_target:"):
             continue
         if lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
             continue

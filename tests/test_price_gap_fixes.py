@@ -1385,6 +1385,77 @@ async def test_ram_capacity_mismatch_and_secondhand_dead_link_verification(monke
     assert ev_eb_after.passed is False
 
 
+def test_companion_excludes_rejected_price_floor_and_outcompeted_deals(tmp_path):
+    """Companion view must never surface ignored price-floor junk or quiesced_outcompeted deals."""
+    from argos.companion import build_item_companion_view
+    from argos.config import Settings
+    from argos.db import get_session, init_db
+    from argos.models import Listing, WatchItem
+
+    db_url = f"sqlite:///{tmp_path / 'comp_filter.db'}"
+    init_db(db_url)
+    cfg = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
+
+    with get_session() as s:
+        it = WatchItem(
+            name="64GB (2x32GB) DDR4 UDIMM RAM Kit",
+            raw_request="64GB (2x32GB) DDR4",
+            retail_baseline_usd=380.0,
+            used_deal_target_usd=320.0,
+            status="active",
+            research_status="ready",
+        )
+        s.add(it)
+        s.flush()
+        s.add_all(
+            [
+                Listing(
+                    watch_item_id=it.id,
+                    provider="facebook_browser",
+                    external_id="junk-20",
+                    url="https://www.facebook.com/marketplace/item/111/",
+                    title="DDR4 memory (RAM) modules",
+                    price_usd=20.0,
+                    landed_cost_usd=20.0,
+                    deal_score=0.0,
+                    deal_reason="below_sane_price_floor:$20.00<$82.80",
+                    state="ignored",
+                ),
+                Listing(
+                    watch_item_id=it.id,
+                    provider="ebay",
+                    external_id="outcompeted-290",
+                    url="https://www.ebay.com/itm/222",
+                    title="Weak DDR4-2400 64GB",
+                    price_usd=290.0,
+                    landed_cost_usd=290.0,
+                    deal_score=58.0,
+                    deal_reason="$290",
+                    state="quiesced_outcompeted",
+                ),
+                Listing(
+                    watch_item_id=it.id,
+                    provider="ebay",
+                    external_id="real-300",
+                    url="https://www.ebay.com/itm/333",
+                    title="G.SKILL Trident Z 64GB (2x32GB) DDR4-3600",
+                    price_usd=300.0,
+                    landed_cost_usd=300.0,
+                    deal_score=70.9,
+                    deal_reason="$300 (6% under $320 target); DDR4-3600 (+6 spec)",
+                    state="notified",
+                ),
+            ]
+        )
+        s.flush()
+        s.refresh(it)
+        view = build_item_companion_view(it, {}, cfg)
+        titles = [d["title"] for d in view["viable_secondhand_deals"]]
+        assert titles == ["G.SKILL Trident Z 64GB (2x32GB) DDR4-3600"]
+        assert view["best_secondhand"]["title"] == "G.SKILL Trident Z 64GB (2x32GB) DDR4-3600"
+
+
+
 
 
 
