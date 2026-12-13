@@ -20,6 +20,7 @@ from argos.providers.browser_utils import (
     stealth_browser_session,
 )
 from argos.providers.registry import register_provider
+from argos.providers.web_search import search_web
 
 logger = logging.getLogger(__name__)
 
@@ -129,20 +130,29 @@ class CostcoBrowserProvider(BaseProvider):
 
         async with BROWSER_LOCK, async_pw() as p:
             async with stealth_browser_session(p, cdp_url=settings.chromium_cdp_url) as (browser, _is_remote):
-                context = await browser.new_context(
-                    viewport={"width": 1440, "height": 900},
-                    timezone_id="America/Chicago",
-                    locale="en-US",
-                    user_agent=(
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                ctx_kwargs: Dict[str, Any] = {
+                    "viewport": {"width": 1440, "height": 900},
+                    "timezone_id": "America/Chicago",
+                    "locale": "en-US",
+                }
+                if not _is_remote:
+                    ctx_kwargs["user_agent"] = (
+                        "Mozilla/5.0 (X11; Linux x86_64) "
                         "AppleWebKit/537.36 (KHTML, like Gecko) "
                         "Chrome/131.0.0.0 Safari/537.36"
-                    ),
-                )
+                    )
+                context = await browser.new_context(**ctx_kwargs)
                 try:
-                    if not using_patchright:
+                    if not using_patchright and not _is_remote:
                         await context.add_init_script(_STEALTH_INIT_JS)
                     page = await context.new_page()
+
+                    # Warm homepage cookies so deep-linked /s?keyword= requests don't cold-abort.
+                    try:
+                        await page.goto("https://www.costco.com/", wait_until="domcontentloaded", timeout=20000)
+                        await asyncio.sleep(random.uniform(1.5, 2.5))
+                    except Exception as warm_exc:
+                        logger.debug("Costco homepage warm-up failed (continuing): %s", warm_exc)
 
                     for idx, q in enumerate(queries):
                         if idx > 0:
@@ -150,8 +160,14 @@ class CostcoBrowserProvider(BaseProvider):
                         calls += 1
                         search_url = f"https://www.costco.com/s?keyword={quote_plus(q)}"
                         try:
-                            await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
-                            await asyncio.sleep(random.uniform(4.5, 6.0))
+                            try:
+                                await page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
+                            except Exception as nav_exc:
+                                if "ERR_ABORTED" in str(nav_exc):
+                                    await page.goto(search_url, wait_until="commit", timeout=25000)
+                                else:
+                                    raise
+                            await asyncio.sleep(random.uniform(4.0, 5.5))
 
                             cards = await page.evaluate(
                                 """() => {
@@ -181,6 +197,21 @@ class CostcoBrowserProvider(BaseProvider):
                         except Exception as exc:
                             logger.warning("Costco browser query %r failed: %s", q, exc)
                 finally:
-                    await context.close()
+                    try:
+                        await asyncio.wait_for(context.close(), timeout=10.0)
+                    except Exception as close_exc:
+                        logger.debug("Costco context close timed out or failed: %s", close_exc)
+
+        if not seen and queries:
+            for q in queries[:1]:
+                hits = await search_web(f"site:costco.com {q}", settings, max_results=5)
+                for h in hits:
+                    u = str(h.get("url") or "")
+                    if "costco.com" not in u or ".product." not in u:
+                        continue
+                    snippet = f"{h.get('title', '')}\n{h.get('snippet', '')}"
+                    for raw_l in parse_costco_cards([{"href": u, "text": snippet}]):
+                        raw_l.is_verified = False
+                        seen.setdefault(raw_l.external_id, raw_l)
 
         return ProviderResult(listings=list(seen.values()), api_calls=calls)

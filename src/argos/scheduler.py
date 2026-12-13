@@ -361,7 +361,24 @@ async def run_provider_for_item(
             status=item.status,
         )
 
-    result = await provider.search(item_snapshot, eff_settings)
+    try:
+        result = await asyncio.wait_for(
+            provider.search(item_snapshot, eff_settings),
+            timeout=120.0,
+        )
+    except asyncio.TimeoutError:
+        from argos.providers.base import ProviderResult
+
+        logger.warning(
+            "Provider %s timed out after 120s for item=%s; skipping",
+            provider_name,
+            watch_item_id,
+        )
+        result = ProviderResult(
+            listings=[],
+            api_calls=1,
+            error=f"{provider_name} timed out after 120s",
+        )
 
     # Evaluate candidates (calling optional Ollama vet outside DB transaction).
     evaluated: List[tuple] = []

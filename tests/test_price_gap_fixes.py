@@ -1248,6 +1248,46 @@ def test_ram_kit_ecc_guards_spec_scoring_and_top_n_cap(tmp_path):
         assert by_title["Weak DDR4-2400"] == "quiesced_outcompeted"
 
 
+@pytest.mark.asyncio
+async def test_scheduler_provider_timeout_does_not_wedge(tmp_path, monkeypatch):
+    """A hung provider search raises TimeoutError and records error without wedging scheduler."""
+    import asyncio
+    from argos.config import Settings
+    from argos.db import get_session, init_db
+    from argos.models import WatchItem
+    from argos.providers.registry import get_provider
+    from argos.scheduler import run_provider_for_item
+
+    db_url = f"sqlite:///{tmp_path / 'timeout_test.db'}"
+    init_db(db_url)
+    cfg = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
+
+    with get_session() as s:
+        it = WatchItem(
+            name="Test Timeout Item",
+            raw_request="Test Timeout Item",
+            status="active",
+            research_status="ready",
+            active_providers=["craigslist"],
+        )
+        s.add(it)
+        s.flush()
+        wid = it.id
+
+    prov = get_provider("craigslist")
+    assert prov is not None
+
+    async def hanging_search(*args, **kwargs):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(prov, "search", hanging_search)
+    res = await run_provider_for_item(wid, "craigslist", cfg)
+    assert res["skipped"] is False
+    assert res["items_found"] == 0
+    assert "timed out" in (res.get("error") or "")
+
+
+
 
 
 

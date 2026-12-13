@@ -62,7 +62,10 @@ async def stealth_browser_session(
     try:
         yield browser, False
     finally:
-        await browser.close()
+        try:
+            await asyncio.wait_for(browser.close(), timeout=10.0)
+        except Exception as exc:
+            logger.debug("Browser close timed out or failed: %s", exc)
 
 
 async def fetch_html_curl_cffi(url: str, timeout: float = 12.0) -> Optional[tuple[int, str]]:
