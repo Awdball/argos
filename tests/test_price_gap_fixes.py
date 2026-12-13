@@ -1066,5 +1066,74 @@ def test_smart_provider_selection_by_vertical():
     assert "stock_page" not in auto_provs
 
 
+def test_accessory_part_and_price_floor_filters_reject_blower_junk():
+    """Accessories, replacement parts, manuals, and sub-18% prices are rejected while blower+battery kits pass."""
+    from argos.config import Settings
+    from argos.inductor import _enforce_request_variant_guards
+    from argos.models import WatchItem
+    from argos.providers.base import RawListing
+    from argos.scoring import evaluate_listing
+
+    cfg = Settings(enable_telegram=False, enable_scheduler=False)
+    plan = {
+        "required_tokens": ["m18", "fuel", "blower"],
+        "negative_keywords": ["battery", "charger", "kit", "nozzle", "m12"],
+    }
+    _enforce_request_variant_guards("milwaukee fuel M18 blower", "Milwaukee M18 FUEL Blower", plan)
+    assert "battery" not in plan["negative_keywords"]
+    assert "charger" not in plan["negative_keywords"]
+    assert "kit" not in plan["negative_keywords"]
+
+    item = WatchItem(
+        name="Milwaukee M18 FUEL Blower",
+        raw_request="milwaukee fuel M18 blower",
+        watch_mode="deal",
+        retail_baseline_usd=199.0,
+        new_deal_target_usd=179.0,
+        used_deal_target_usd=120.0,
+        required_tokens=plan["required_tokens"],
+        negative_keywords=plan["negative_keywords"],
+    )
+
+    bad_cases = [
+        ("Leaf Blower Wall Mount for Milwaukee M18 Fuel - Compatible with 3017-20", 25.99),
+        ("Milwaukee SWITCH & BOARD FOR 3017-20 M18 Fuel Blower", 64.99),
+        ("Milwaukee HOUSING SET FOR 3017-20 M18 Fuel Blower", 59.99),
+        ("Milwaukee M18 Fuel Blower Operator's Manual #3017-20", 6.99),
+        ("Milwaukee INLET VENT FOR 3017-20 M18 Fuel Blower", 19.99),
+    ]
+    for idx, (title, price) in enumerate(bad_cases):
+        res = evaluate_listing(
+            RawListing(
+                provider="ebay",
+                external_id=f"bad-{idx}",
+                url=f"https://www.ebay.com/itm/{idx}",
+                title=title,
+                price_usd=price,
+                condition="new",
+                market_type="secondhand",
+            ),
+            item,
+            cfg,
+        )
+        assert res.passed is False, f"Expected rejection for {title!r}, got passed=True ({res.reason})"
+
+    good_kit = evaluate_listing(
+        RawListing(
+            provider="ebay",
+            external_id="good-kit",
+            url="https://www.ebay.com/itm/999",
+            title="Milwaukee M18 FUEL 3017-21HD Leaf Blower Kit with 8.0Ah Battery",
+            price_usd=165.0,
+            condition="new",
+            market_type="retail",
+        ),
+        item,
+        cfg,
+    )
+    assert good_kit.passed is True
+
+
+
 
 

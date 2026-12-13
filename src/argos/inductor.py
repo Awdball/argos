@@ -470,6 +470,11 @@ def _enforce_request_variant_guards(
         other_caps += [f"{c} gb" for c in ("16", "24", "32", "64", "128") if c != cap]
         _add_neg(other_caps)
 
+    req_low = (raw_request or "").lower()
+    wants_bare_only = any(p in req_low for p in ("bare tool", "tool only", "tool-only"))
+    if not wants_bare_only:
+        neg_kws = [k for k in neg_kws if k not in ("battery", "charger", "kit")]
+
     plan["required_tokens"] = req_tokens
     plan["negative_keywords"] = neg_kws
 
@@ -515,8 +520,8 @@ async def _stage3_research_msrp_and_targets(
         "and filtered MSRP/retail & secondary-market evidence, return ONLY a JSON object with keys:\n"
         '{\n'
         '  "search_queries": ["2 to 4 concise marketplace search strings"],\n'
-        '  "required_tokens": ["1 to 3 minimal lowercase tokens/synonyms like \'302|sbf\' that MUST appear"],\n'
-        '  "negative_keywords": ["wrong architectures (e.g. x86/ryzen/intel when ARM/Spark requested), competing models, accessories/junk"],\n'
+        '  "required_tokens": ["1 to 3 minimal lowercase tokens/synonyms like \'302|sbf\' or \'blower\' that MUST appear; always include the core product noun"],\n'
+        '  "negative_keywords": ["wrong architectures (e.g. x86/ryzen/intel when ARM/Spark requested), competing models, accessories/parts (wall mount, housing, switch, vent, manual) — do NOT exclude battery/charger/kit unless user wrote bare tool or tool only"],\n'
         '  "bundle_components": [{"name": "...", "tokens": ["..."], "used_value_usd": 100, "new_value_usd": 180}],\n'
         '  "retail_baseline_usd": 450.0,\n'
         '  "msrp_source_url": "https://...",\n'

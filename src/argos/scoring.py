@@ -28,6 +28,13 @@ _UNIVERSAL_NEGATIVE_TERMS = (
     "box only",
     "empty box",
     "manual only",
+    "operator's manual",
+    "operators manual",
+    "owner's manual",
+    "owners manual",
+    "service manual",
+    "user manual",
+    "instruction manual",
     "for parts only",
     "parts only",
     "core only",
@@ -35,6 +42,29 @@ _UNIVERSAL_NEGATIVE_TERMS = (
     "non-working",
     "not working",
     "exploded",
+)
+
+_ACCESSORY_PART_TERMS = (
+    "wall mount",
+    "mounting bracket",
+    "hanger for",
+    "mount for",
+    "bracket for",
+    "inlet vent",
+    "switch & board",
+    "switch and board",
+    "housing set",
+    "replacement part",
+    "replacement parts",
+    "compatible with",
+    "nozzle for",
+    "attachment for",
+    "adapter for",
+    "strap for",
+    "case only",
+    "bag only",
+    "empty case",
+    "carry case only",
 )
 
 _PLACEHOLDER_PRICES = {123, 1234, 12345, 9999, 99999}
@@ -245,6 +275,17 @@ def evaluate_listing(
     if not is_stock_watch and (price <= 1.0 or int(round(price)) in _PLACEHOLDER_PRICES):
         return EvaluationResult(False, landed, 0.0, "placeholder_or_scam_price")
 
+    baseline_usd = getattr(item, "retail_baseline_usd", None)
+    if not is_stock_watch and baseline_usd is not None and float(baseline_usd) >= 50.0:
+        min_sane_price = round(float(baseline_usd) * 0.18, 2)
+        if landed < min_sane_price:
+            return EvaluationResult(
+                False,
+                landed,
+                0.0,
+                f"below_sane_price_floor:${landed:.2f}<${min_sane_price:.2f}",
+            )
+
     title = (raw.title or "").strip()
     if not title:
         return EvaluationResult(False, landed, 0.0, "missing_title")
@@ -261,6 +302,11 @@ def evaluate_listing(
         for term in _UNIVERSAL_NEGATIVE_TERMS:
             if _contains_term(hay, term):
                 return EvaluationResult(False, landed, 0.0, f"universal_negative:{term.strip()}")
+
+        item_text_lc = f"{getattr(item, 'name', '')} {getattr(item, 'raw_request', '')}".lower()
+        for acc_term in _ACCESSORY_PART_TERMS:
+            if acc_term not in item_text_lc and _contains_term(hay, acc_term):
+                return EvaluationResult(False, landed, 0.0, f"accessory_or_part:{acc_term}")
 
         for neg in item.negative_keywords or []:
             if _contains_term(hay, str(neg)):
