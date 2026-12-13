@@ -146,6 +146,7 @@ export interface WatchItemView {
   pinned_url?: string;
   variant_specs?: VariantSpecs;
   north_america_only?: boolean;
+  max_active_deals?: number;
   shared_viewer_ids: number[];
   induction_summary: string;
   image_url: string;

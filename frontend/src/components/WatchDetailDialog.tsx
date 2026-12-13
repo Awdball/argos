@@ -31,6 +31,7 @@ export function WatchDetailDialog({
   const [newTarget, setNewTarget] = useState("");
   const [usedTarget, setUsedTarget] = useState("");
   const [radius, setRadius] = useState("20");
+  const [maxActiveDeals, setMaxActiveDeals] = useState("5");
   const [northAmericaOnly, setNorthAmericaOnly] = useState(true);
   const [watchMode, setWatchMode] = useState<"deal" | "in_stock">("deal");
   const [watchUrl, setWatchUrl] = useState("");
@@ -52,6 +53,7 @@ export function WatchDetailDialog({
     setNewTarget(item.new_deal_target_usd ? String(item.new_deal_target_usd) : "");
     setUsedTarget(item.used_deal_target_usd ? String(item.used_deal_target_usd) : "");
     setRadius(String(item.radius_miles || 20));
+    setMaxActiveDeals(String(item.max_active_deals ?? 5));
     setNorthAmericaOnly(item.north_america_only !== false);
     setWatchMode(item.watch_mode === "in_stock" ? "in_stock" : "deal");
     setWatchUrl(item.watch_url || "");
@@ -91,6 +93,7 @@ export function WatchDetailDialog({
           new_deal_target_usd: newTarget ? Number(newTarget) : null,
           used_deal_target_usd: usedTarget ? Number(usedTarget) : null,
           radius_miles: radius ? Number(radius) : 20,
+          max_active_deals: maxActiveDeals !== "" ? Number(maxActiveDeals) : 5,
           north_america_only: northAmericaOnly,
           watch_mode: watchMode,
           watch_url: watchUrl.trim(),
@@ -422,6 +425,19 @@ export function WatchDetailDialog({
             <div className="field">
               <label htmlFor="wd-rad">Local Radius (mi)</label>
               <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="wd-max-deals" title="Keep only the top N highest-scoring deals; weaker deals are retired automatically (0 = unlimited)">
+                Max Kept Deals
+              </label>
+              <input
+                id="wd-max-deals"
+                type="number"
+                min={0}
+                max={50}
+                value={maxActiveDeals}
+                onChange={(e) => setMaxActiveDeals(e.target.value)}
+              />
             </div>
           </div>
 

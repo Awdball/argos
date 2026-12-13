@@ -233,6 +233,137 @@ def matches_variant_specs(haystack: str, variant_specs: Optional[dict]) -> Tuple
     return True, ""
 
 
+_SERVER_ECC_RE = re.compile(
+    r"\b(?:rdimm|lrdimm|ecc|server\s+(?:memory|ram)|4drx4|2rx4|pc[45]-\d{4}[ptv]|m386a\w+|m393a\w+|hmaa8gl\w+)\b",
+    re.I,
+)
+_KIT_GEOM_RE = re.compile(r"\b(\d+)\s*x\s*(\d+)\s*gb\b", re.I)
+_RAM_DDR4_SPEED_RE = re.compile(
+    r"\b(?:ddr4[-\s]?(\d{4})|(\d{4})\s*mhz|pc4[-\s]?(\d{5}))\b",
+    re.I,
+)
+_RAM_DDR5_SPEED_RE = re.compile(
+    r"\b(?:ddr5[-\s]?(\d{4})|(\d{4})\s*mhz|pc5[-\s]?(\d{5}))\b",
+    re.I,
+)
+_RAM_CL_RE = re.compile(r"\bcl?\s*(\d{2})\b", re.I)
+
+
+def _check_kit_and_memory_guards(hay: str, item_text_lc: str) -> Optional[str]:
+    """Reject mismatched kit geometries (e.g. 4x16GB when 2x32GB wanted) and server/ECC RAM."""
+    req_geom = _KIT_GEOM_RE.search(item_text_lc)
+    if req_geom:
+        req_count, req_size = int(req_geom.group(1)), int(req_geom.group(2))
+        found_geoms = [(int(m.group(1)), int(m.group(2))) for m in _KIT_GEOM_RE.finditer(hay)]
+        if found_geoms and (req_count, req_size) not in found_geoms:
+            c0, s0 = found_geoms[0]
+            return f"wrong_kit_geometry:{c0}x{s0}gb"
+
+    is_ram = any(t in item_text_lc for t in ("ddr4", "ddr5", "udimm", "ram"))
+    wants_server = any(t in item_text_lc for t in ("ecc", "rdimm", "lrdimm", "server", "registered"))
+    if is_ram and not wants_server:
+        m_ecc = _SERVER_ECC_RE.search(hay)
+        if m_ecc:
+            return f"server_or_ecc_memory:{m_ecc.group(0).lower()}"
+    return None
+
+
+def _spec_quality_adjustment(hay: str, item_text_lc: str) -> Tuple[float, str]:
+    """Return (score_delta, label) so higher-spec items outrank slower ones at equal price."""
+    delta = 0.0
+    notes: List[str] = []
+
+    if "ddr4" in item_text_lc:
+        speed = 0
+        for m in _RAM_DDR4_SPEED_RE.finditer(hay):
+            if m.group(1):
+                speed = max(speed, int(m.group(1)))
+            elif m.group(2):
+                cand = int(m.group(2))
+                if 1600 <= cand <= 5400:
+                    speed = max(speed, cand)
+            elif m.group(3):
+                pc = int(m.group(3))
+                if pc >= 28800:
+                    speed = max(speed, 3600)
+                elif pc >= 25600:
+                    speed = max(speed, 3200)
+                elif pc >= 21300:
+                    speed = max(speed, 2666)
+                elif pc >= 19200:
+                    speed = max(speed, 2400)
+        if speed >= 3600:
+            delta += 6.0
+            notes.append(f"DDR4-{speed} (+6 spec)")
+        elif speed >= 3200:
+            delta += 3.0
+            notes.append(f"DDR4-{speed} (+3 spec)")
+        elif 2933 <= speed < 3200:
+            delta += 0.5
+        elif 2600 <= speed < 2933:
+            delta -= 2.5
+            notes.append(f"DDR4-{speed} (-2.5 spec)")
+        elif 1600 <= speed < 2600:
+            delta -= 6.0
+            notes.append(f"DDR4-{speed} (-6 spec)")
+
+        cl_m = _RAM_CL_RE.search(hay)
+        if cl_m:
+            cl = int(cl_m.group(1))
+            if 10 <= cl <= 14:
+                delta += 2.0
+                notes.append(f"CL{cl}")
+            elif 15 <= cl <= 16:
+                delta += 1.0
+                notes.append(f"CL{cl}")
+            elif 20 <= cl <= 30:
+                delta -= 2.0
+                notes.append(f"CL{cl}")
+
+    elif "ddr5" in item_text_lc:
+        speed = 0
+        for m in _RAM_DDR5_SPEED_RE.finditer(hay):
+            if m.group(1):
+                speed = max(speed, int(m.group(1)))
+            elif m.group(2):
+                cand = int(m.group(2))
+                if 4000 <= cand <= 9600:
+                    speed = max(speed, cand)
+            elif m.group(3):
+                pc = int(m.group(3))
+                if pc >= 51200:
+                    speed = max(speed, 6400)
+                elif pc >= 48000:
+                    speed = max(speed, 6000)
+                elif pc >= 44800:
+                    speed = max(speed, 5600)
+        if speed >= 6400:
+            delta += 6.0
+            notes.append(f"DDR5-{speed} (+6 spec)")
+        elif speed >= 6000:
+            delta += 4.0
+            notes.append(f"DDR5-{speed} (+4 spec)")
+        elif speed >= 5600:
+            delta += 1.5
+        elif 4000 <= speed < 5400:
+            delta -= 4.0
+            notes.append(f"DDR5-{speed} (-4 spec)")
+
+        cl_m = _RAM_CL_RE.search(hay)
+        if cl_m:
+            cl = int(cl_m.group(1))
+            if 24 <= cl <= 30:
+                delta += 2.0
+                notes.append(f"CL{cl}")
+            elif 31 <= cl <= 36:
+                delta += 0.5
+            elif cl >= 42:
+                delta -= 2.0
+                notes.append(f"CL{cl}")
+
+    return delta, ", ".join(notes)
+
+
 def evaluate_listing(
     raw: RawListing,
     item: WatchItem,
@@ -307,6 +438,10 @@ def evaluate_listing(
         for acc_term in _ACCESSORY_PART_TERMS:
             if acc_term not in item_text_lc and _contains_term(hay, acc_term):
                 return EvaluationResult(False, landed, 0.0, f"accessory_or_part:{acc_term}")
+
+        km_err = _check_kit_and_memory_guards(hay, item_text_lc)
+        if km_err:
+            return EvaluationResult(False, landed, 0.0, km_err)
 
         for neg in item.negative_keywords or []:
             if _contains_term(hay, str(neg)):
@@ -391,12 +526,20 @@ def evaluate_listing(
     else:
         score = 60.0
 
+    spec_delta, spec_note = _spec_quality_adjustment(
+        hay, f"{getattr(item, 'name', '')} {getattr(item, 'raw_request', '')}".lower()
+    )
+    if spec_delta:
+        score = round(min(100.0, max(50.0, score + spec_delta)), 1)
+
     reason_parts = []
     if effective_target:
         pct = ((effective_target - landed) / effective_target) * 100.0
         reason_parts.append(f"${landed:.0f} ({pct:.0f}% under ${effective_target:.0f} target)")
     else:
         reason_parts.append(f"${landed:.0f} landed")
+    if spec_note:
+        reason_parts.append(spec_note)
     if shipping > 0:
         reason_parts.append(f"${price:.2f} + ${shipping:.2f} ship")
     if matched_bundle:

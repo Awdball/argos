@@ -1134,6 +1134,121 @@ def test_accessory_part_and_price_floor_filters_reject_blower_junk():
     assert good_kit.passed is True
 
 
+def test_ram_kit_ecc_guards_spec_scoring_and_top_n_cap(tmp_path):
+    """RAM kit geometry/ECC guards, speed+CL spec bonus, and Top-N deal cap work end-to-end."""
+    from datetime import datetime, timezone
+
+    from argos.config import Settings
+    from argos.db import get_session, init_db
+    from argos.models import Listing, WatchItem
+    from argos.providers.base import RawListing
+    from argos.scheduler import enforce_top_deals_cap
+    from argos.scoring import evaluate_listing
+
+    db_url = f"sqlite:///{tmp_path / 'ram_cap.db'}"
+    init_db(db_url)
+    cfg = Settings(database_url=db_url, enable_telegram=False, enable_scheduler=False)
+
+    ram_item = WatchItem(
+        name="64GB (2x32GB) DDR4 UDIMM RAM Kit",
+        raw_request="64GB (2x32GB) DDR4 UDIMM RAM Kit",
+        watch_mode="deal",
+        retail_baseline_usd=380.0,
+        new_deal_target_usd=350.0,
+        used_deal_target_usd=320.0,
+        required_tokens=["64gb", "ddr4"],
+        negative_keywords=[],
+        max_active_deals=2,
+    )
+
+    # 1. Reject wrong kit geometry (4x16GB, 8x8GB) and server ECC/RDIMM
+    for bad_title in (
+        "Corsair Vengeance RGB Pro 64 GB (4 x 16 GB) DDR4-3200",
+        "SK hynix 64GB (8x8GB) DDR4 PC4-2400T 288-Pin RAM",
+        "Samsung 64GB DDR4 288-Pin PC4-2666V RAM M386A8K40BM2-CTD7Y",
+        "SK hynix 64GB 4DRx4 PC4-2666V DDR4 Server Memory DIMM",
+    ):
+        r = evaluate_listing(
+            RawListing(
+                provider="ebay",
+                external_id=bad_title[:20],
+                url="https://www.ebay.com/itm/1",
+                title=bad_title,
+                price_usd=240.0,
+                condition="used",
+                market_type="secondhand",
+            ),
+            ram_item,
+            cfg,
+        )
+        assert r.passed is False, f"Expected rejection for {bad_title!r}, got passed=True"
+
+    # 2. Faster DDR4-3600 CL16 ranks higher than slower DDR4-2400 at the exact same $300 price
+    fast_ev = evaluate_listing(
+        RawListing(
+            provider="ebay",
+            external_id="fast-3600",
+            url="https://www.ebay.com/itm/10",
+            title="G.SKILL Trident Z RGB 64GB (2x32GB) DDR4-3600 CL16 Desktop RAM",
+            price_usd=300.0,
+            condition="used",
+            market_type="secondhand",
+        ),
+        ram_item,
+        cfg,
+    )
+    slow_ev = evaluate_listing(
+        RawListing(
+            provider="ebay",
+            external_id="slow-2400",
+            url="https://www.ebay.com/itm/11",
+            title="Corsair Vengeance LPX 64GB (2x32GB) 2400MHz DDR4 Memory RAM",
+            price_usd=300.0,
+            condition="used",
+            market_type="secondhand",
+        ),
+        ram_item,
+        cfg,
+    )
+    assert fast_ev.passed is True and slow_ev.passed is True
+    assert fast_ev.deal_score > slow_ev.deal_score
+
+    # 3. Top-N cap keeps only the top 2 highest-scoring deals and retires weaker ones
+    with get_session() as s:
+        s.add(ram_item)
+        s.flush()
+        for idx, (title, score, price) in enumerate(
+            [
+                ("Best DDR4-3600", 92.0, 200.0),
+                ("Good DDR4-3200", 78.0, 260.0),
+                ("Weak DDR4-2400", 58.0, 310.0),
+            ],
+            start=1,
+        ):
+            s.add(
+                Listing(
+                    watch_item_id=ram_item.id,
+                    provider="ebay",
+                    external_id=f"ram-{idx}",
+                    url=f"https://www.ebay.com/itm/{idx}",
+                    title=title,
+                    price_usd=price,
+                    landed_cost_usd=price,
+                    deal_score=score,
+                    state="notified",
+                )
+            )
+        s.flush()
+        demoted = enforce_top_deals_cap(s, ram_item, datetime.now(timezone.utc))
+        assert len(demoted) == 1
+        rows = s.query(Listing).filter_by(watch_item_id=ram_item.id).all()
+        by_title = {r.title: r.state for r in rows}
+        assert by_title["Best DDR4-3600"] == "notified"
+        assert by_title["Good DDR4-3200"] == "notified"
+        assert by_title["Weak DDR4-2400"] == "quiesced_outcompeted"
+
+
+
 
 
 

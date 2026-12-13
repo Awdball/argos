@@ -204,6 +204,7 @@ class InductRequest(BaseModel):
     pinned_url: str = ""
     variant_specs: Dict[str, Any] = Field(default_factory=dict)
     north_america_only: bool = True
+    max_active_deals: int = Field(default=5, ge=0, le=50)
     shared_viewer_ids: List[int] = Field(default_factory=list)
     override_payload: Optional[Dict[str, Any]] = None
 
@@ -254,6 +255,7 @@ class WatchPatchRequest(BaseModel):
     pinned_url: Optional[str] = None
     variant_specs: Optional[Dict[str, Any]] = None
     north_america_only: Optional[bool] = None
+    max_active_deals: Optional[int] = Field(default=None, ge=0, le=50)
     shared_viewer_ids: Optional[List[int]] = None
 
 
@@ -355,6 +357,7 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "north_america_only": bool(getattr(item, "north_america_only", True)),
+        "max_active_deals": int(getattr(item, "max_active_deals", 5) or 0),
         "shared_viewer_ids": sorted(
             s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
         ),
@@ -1583,6 +1586,7 @@ def create_app(
                 if req.radius_miles is not None:
                     item.radius_miles = int(req.radius_miles)
                 item.north_america_only = bool(req.north_america_only)
+                item.max_active_deals = int(req.max_active_deals)
                 if req.shared_viewer_ids:
                     set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
                 session.flush()
@@ -1614,6 +1618,7 @@ def create_app(
             if req.radius_miles is not None:
                 item.radius_miles = int(req.radius_miles)
             item.north_america_only = bool(req.north_america_only)
+            item.max_active_deals = int(req.max_active_deals)
             if req.shared_viewer_ids:
                 set_item_share_viewer_ids(session, item.id, item.user_id, req.shared_viewer_ids)
             session.flush()

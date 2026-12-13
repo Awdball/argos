@@ -292,6 +292,35 @@ def _record_api_usage(session: Session, provider: BaseProvider, api_calls: int) 
         )
 
 
+def enforce_top_deals_cap(session: Session, item: WatchItem, now: datetime) -> set[int]:
+    """Keep only the top N active deals for a deal-mode watch, retiring outcompeted rows."""
+    if getattr(item, "watch_mode", "deal") != "deal":
+        return set()
+    cap = int(getattr(item, "max_active_deals", 5) or 0)
+    if cap <= 0:
+        return set()
+    active_rows = session.scalars(
+        select(Listing)
+        .where(
+            Listing.watch_item_id == item.id,
+            Listing.state.in_(("new", "notified")),
+        )
+        .order_by(
+            Listing.deal_score.desc(),
+            Listing.landed_cost_usd.asc(),
+            Listing.id.desc(),
+        )
+    ).all()
+    if len(active_rows) <= cap:
+        return set()
+    demoted: set[int] = set()
+    for row in active_rows[cap:]:
+        row.state = "quiesced_outcompeted"
+        row.last_seen_at = now
+        demoted.add(row.id)
+    return demoted
+
+
 async def run_provider_for_item(
     watch_item_id: int,
     provider_name: str,
@@ -470,6 +499,10 @@ async def run_provider_for_item(
                     if gap:
                         gap.status = "resolved"
                         gap.last_seen_at = now
+
+        demoted_ids = enforce_top_deals_cap(session, item, now)
+        if demoted_ids:
+            pending_alerts = [(lid, rsn) for (lid, rsn) in pending_alerts if lid not in demoted_ids]
 
         run_state = session.scalar(
             select(ProviderRunState).where(

@@ -195,6 +195,8 @@ class WatchItem(Base):
     variant_specs: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     # Only accept marketplace listings located in the US, Canada, or Mexico (eBay itemLocation).
     north_america_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Keep at most N active/notified deals per watch (0 = unlimited); weaker deals are quiesced_outcompeted.
+    max_active_deals: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
 
     induction_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
