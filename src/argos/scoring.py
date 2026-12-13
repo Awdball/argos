@@ -260,7 +260,10 @@ def _check_kit_and_memory_guards(hay: str, item_text_lc: str) -> Optional[str]:
             return f"wrong_kit_geometry:{c0}x{s0}gb"
 
     is_ram = any(t in item_text_lc for t in ("ddr4", "ddr5", "udimm", "ram"))
-    wants_server = any(t in item_text_lc for t in ("ecc", "rdimm", "lrdimm", "server", "registered"))
+    cleaned_req = re.sub(r"\b(?:non|not|no)[-\s]+ecc\b", "", item_text_lc)
+    wants_server = bool(
+        re.search(r"\b(?:ecc|rdimm|lrdimm|server|registered)\b", cleaned_req)
+    )
     if is_ram and not wants_server:
         m_ecc = _SERVER_ECC_RE.search(hay)
         if m_ecc:

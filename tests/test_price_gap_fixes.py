@@ -1151,7 +1151,7 @@ def test_ram_kit_ecc_guards_spec_scoring_and_top_n_cap(tmp_path):
 
     ram_item = WatchItem(
         name="64GB (2x32GB) DDR4 UDIMM RAM Kit",
-        raw_request="64GB (2x32GB) DDR4 UDIMM RAM Kit",
+        raw_request="64GB (2x32GB) DDR4 Non-ECC Unbuffered UDIMM Desktop RAM",
         watch_mode="deal",
         retail_baseline_usd=380.0,
         new_deal_target_usd=350.0,
