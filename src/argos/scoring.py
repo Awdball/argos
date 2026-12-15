@@ -251,6 +251,57 @@ _RAM_DDR5_SPEED_RE = re.compile(
 _RAM_CL_RE = re.compile(r"\bcl?\s*(\d{2})\b", re.I)
 
 
+_KNOWN_PRODUCT_BRANDS = (
+    "holley",
+    "msd",
+    "aeromotive",
+    "dewitts",
+    "milwaukee",
+    "dewalt",
+    "makita",
+    "borla",
+    "moroso",
+    "malwood",
+    "tremec",
+    "arc'teryx",
+    "arcteryx",
+    "cyberpower",
+    "revopoint",
+    "edelbrock",
+    "weber",
+    "apple",
+    "sony",
+    "asus",
+    "g.skill",
+    "corsair",
+    "crucial",
+)
+_CLONE_PHRASE_RE = re.compile(
+    r"\b(?:knock[-\s]?off|replica|clone|unbranded|generic|oem\s+style|4150\s+style|"
+    r"style\s+(?:carburetor|carb|double\s+pumper|replacement)|aftermarket\s+replacement)\b",
+    re.I,
+)
+
+
+def _check_authenticity_guards(hay: str, item_text_lc: str) -> Optional[str]:
+    """Reject non-genuine clones, 'style' replicas, and 'for <brand>' knock-offs."""
+    wants_clone = any(
+        t in item_text_lc for t in ("clone", "replica", "knockoff", "knock-off", "style", "aftermarket", "generic")
+    )
+    if wants_clone:
+        return None
+    m_clone = _CLONE_PHRASE_RE.search(hay)
+    if m_clone:
+        return f"non_genuine_or_clone:{m_clone.group(0).lower()}"
+    for brand in _KNOWN_PRODUCT_BRANDS:
+        if brand in item_text_lc:
+            if re.search(rf"\b(?:for|fits|replaces|compatible\s+with)\s+{re.escape(brand)}\b", hay):
+                return f"non_genuine_for_brand:{brand}"
+            if re.search(rf"\b{re.escape(brand)}\s+(?:\w+\s+)?style\b", hay):
+                return f"non_genuine_style:{brand}"
+    return None
+
+
 def _check_kit_and_memory_guards(hay: str, item_text_lc: str, title_lc: str = "") -> Optional[str]:
     """Reject mismatched kit geometries (e.g. 4x16GB when 2x32GB wanted) and server/ECC RAM."""
     req_geom = _KIT_GEOM_RE.search(item_text_lc)
@@ -426,7 +477,9 @@ def evaluate_listing(
 
     baseline_usd = getattr(item, "retail_baseline_usd", None)
     if not is_stock_watch and baseline_usd is not None and float(baseline_usd) >= 50.0:
-        min_sane_price = round(float(baseline_usd) * 0.18, 2)
+        is_new_cond = (raw.condition or "").strip().lower() == "new"
+        floor_pct = 0.28 if (is_new_cond and float(baseline_usd) >= 100.0) else 0.18
+        min_sane_price = round(float(baseline_usd) * floor_pct, 2)
         if landed < min_sane_price:
             return EvaluationResult(
                 False,
@@ -460,6 +513,10 @@ def evaluate_listing(
         km_err = _check_kit_and_memory_guards(hay, item_text_lc, title_lc=title.lower())
         if km_err:
             return EvaluationResult(False, landed, 0.0, km_err)
+
+        auth_err = _check_authenticity_guards(hay, item_text_lc)
+        if auth_err:
+            return EvaluationResult(False, landed, 0.0, auth_err)
 
         for neg in item.negative_keywords or []:
             if _contains_term(hay, str(neg)):
@@ -590,7 +647,8 @@ async def vet_deal_with_ai(
     sys_prompt = (
         "You verify marketplace/retail deal matches. Reply ONLY with JSON: "
         '{"is_match": true|false, "note": "concise 1-sentence reason"}. '
-        "Reject accessories-only, manuals, wrong CPU/GPU/SoC architectures (e.g. x86 AMD Ryzen or Intel when NVIDIA RTX Spark/N1X/ARM is wanted), wrong memory/storage tiers, wrong vehicle/model variants, or marketing overview/review pages."
+        "Reject non-genuine knock-offs, clones, 'style' replicas, 'for <brand>' / 'compatible with <brand>' aftermarket copies when a specific brand is requested, "
+        "accessories-only, manuals, wrong CPU/GPU/SoC architectures (e.g. x86 AMD Ryzen or Intel when NVIDIA RTX Spark/N1X/ARM is wanted), wrong memory/storage tiers, wrong vehicle/model variants, or marketing overview/review pages."
     )
     is_steep_outlier = bool(
         item.retail_baseline_usd

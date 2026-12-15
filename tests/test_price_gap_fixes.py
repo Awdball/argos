@@ -1455,6 +1455,67 @@ def test_companion_excludes_rejected_price_floor_and_outcompeted_deals(tmp_path)
         assert view["best_secondhand"]["title"] == "G.SKILL Trident Z 64GB (2x32GB) DDR4-3600"
 
 
+def test_holley_non_genuine_knockoff_and_style_rejection():
+    """Reject 'Holley 4150 Style' and 'For Holley' knock-offs while allowing genuine Holley carbs."""
+    from argos.config import Settings
+    from argos.models import WatchItem
+    from argos.providers.base import RawListing
+    from argos.scoring import evaluate_listing
+
+    cfg = Settings(enable_telegram=False, enable_scheduler=False)
+    holley_item = WatchItem(
+        name="Holley 750 CFM 4150 4-Barrel Carburetor",
+        raw_request="Holley 750 CFM 4150 4-Barrel Carburetor",
+        watch_mode="deal",
+        retail_baseline_usd=775.0,
+        new_deal_target_usd=410.0,
+        used_deal_target_usd=250.0,
+        required_tokens=["holley", "4150", "750"],
+        negative_keywords=[],
+    )
+
+    knockoffs = [
+        ("750 CFM 4 Barrel Carburetor Holley 4150 Style Double Pumper Chevy Ford Mopar V8", 130.02, "new"),
+        ("For Holley Quick Fuel 4150 Carburetor Double-Pumper 4 Barrel 750 CFM E Choke", 178.99, "new"),
+        ("BR67213 Carburetor For Holley 4150 750 CFM 4 Barrel Electric Choke Aluminum Gas", 188.5, "new"),
+        ("4150 BR-67213 Carb 750CFM Double-Pumper Electric Choke For Holley 4150 750 cfm", 169.9, "new"),
+        ("For Holley Quick Fuel Brawler Carburetor 750 Cfm 4150 4 Barrel Electric Choke", 169.9, "new"),
+        ("750 CFM Holley 4150 Style Carburetor", 295.0, "new"),
+    ]
+    for idx, (title, price, cond) in enumerate(knockoffs):
+        ev = evaluate_listing(
+            RawListing(
+                provider="ebay",
+                external_id=f"ko-{idx}",
+                url=f"https://www.ebay.com/itm/{idx}",
+                title=title,
+                price_usd=price,
+                condition=cond,
+                market_type="secondhand",
+            ),
+            holley_item,
+            cfg,
+        )
+        assert ev.passed is False, f"Expected knockoff rejection for {title!r}, got passed=True"
+
+    # Genuine Holley carburetor for Ford 302 passes cleanly
+    genuine = evaluate_listing(
+        RawListing(
+            provider="ebay",
+            external_id="gen-1",
+            url="https://www.ebay.com/itm/777777",
+            title="Holley 0-80508S 750 CFM 4150 4-Barrel Carburetor for Ford 302",
+            price_usd=385.0,
+            condition="new",
+            market_type="retail",
+        ),
+        holley_item,
+        cfg,
+    )
+    assert genuine.passed is True
+
+
+
 
 
 
