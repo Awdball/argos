@@ -77,6 +77,16 @@ _ALLOWED_IMAGE_MIMES = {
     "image/avif",
 }
 
+
+def _looks_like_real_image(data: bytes) -> bool:
+    """Reject HTML/XML/JSON error or challenge pages masquerading with an image Content-Type."""
+    if len(data) < 12:
+        return False
+    lead = data.lstrip()[:1]
+    if lead in (b"<", b"{"):
+        return False
+    return True
+
 _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -317,7 +327,7 @@ async def fetch_product_image(
                     else:
                         continue
                 data = resp.content
-                if len(data) < 2048:
+                if len(data) < 2048 or not _looks_like_real_image(data):
                     continue
                 if len(data) <= 1_000_000:
                     return {

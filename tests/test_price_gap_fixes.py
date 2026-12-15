@@ -1515,6 +1515,18 @@ def test_holley_non_genuine_knockoff_and_style_rejection():
     assert genuine.passed is True
 
 
+def test_image_fetcher_rejects_html_spoofed_as_image_mime():
+    """Magic-byte guard must reject HTML error/challenge pages masquerading as image/webp."""
+    from argos.image_fetcher import _looks_like_real_image
+
+    fake_html = b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"><html><body>Blocked</body></html>' * 60
+    assert _looks_like_real_image(fake_html) is False
+    assert _looks_like_real_image(b"\xff\xd8\xff\xe0" + b"\x00" * 3000) is True
+    assert _looks_like_real_image(b"\x89PNG\r\n\x1a\n" + b"\x00" * 3000) is True
+    assert _looks_like_real_image(b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 3000) is True
+
+
+
 
 
 
