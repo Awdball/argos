@@ -28,6 +28,16 @@ from argos.models import (
 from argos.providers.base import BaseProvider, RawListing
 from argos.providers.registry import get_provider, load_all_providers
 from argos.providers.vendor_verifier import verify_deal_at_vendor
+from argos.job_queue import (
+    claim_next_job,
+    complete_job,
+    default_worker_id,
+    enqueue_job,
+    fail_job,
+    queue_for_provider,
+    reclaim_stale_jobs,
+)
+from argos.specs import sync_listing_viability
 from argos.scoring import EvaluationResult, evaluate_listing, should_notify, vet_deal_with_ai
 
 logger = logging.getLogger(__name__)
@@ -79,6 +89,7 @@ def apply_listing_feedback(
         "wrong": "quiesced_wrong_item",
         "wrong_item": "quiesced_wrong_item",
         "expired": "quiesced_expired",
+        "dead_link": "quiesced_expired",
         "oos": "quiesced_expired",
         "sold": "quiesced_expired",
         "unavailable": "quiesced_expired",
@@ -97,8 +108,11 @@ def apply_listing_feedback(
         raise ValueError(f"Unknown feedback action: {action}")
 
     listing.state = new_state
+    if new_state == "quiesced_expired":
+        listing.verification_status = "dead"
     if listing.last_notified_price_usd is None:
         listing.last_notified_price_usd = listing.landed_cost_usd
+    sync_listing_viability(listing, now_dt=now)
 
     if new_state == "quiesced_timing":
         listing.snooze_until = now + timedelta(days=settings.timing_snooze_days)
@@ -317,6 +331,7 @@ def enforce_top_deals_cap(session: Session, item: WatchItem, now: datetime) -> s
     for row in active_rows[cap:]:
         row.state = "quiesced_outcompeted"
         row.last_seen_at = now
+        sync_listing_viability(row, now_dt=now)
         demoted.add(row.id)
     return demoted
 
@@ -433,7 +448,9 @@ async def run_provider_for_item(
                 for st_lst in existing_stock:
                     if st_lst.state not in ("bought", "quiesced_wrong_item", "quiesced_false_positive"):
                         st_lst.state = "out_of_stock"
+                        st_lst.verification_status = "dead"
                         st_lst.last_seen_at = now
+                        sync_listing_viability(st_lst, now_dt=now)
             elif any(ev.passed for _, ev in evaluated):
                 item.last_stock_state = "in_stock"
 
@@ -471,9 +488,16 @@ async def run_provider_for_item(
                 existing.matched_bundle_names = ev.matched_bundle_names
                 existing.deal_score = ev.deal_score
                 existing.deal_reason = ev_reason
+                existing.score_breakdown = dict(getattr(ev, "score_breakdown", None) or {})
+                existing.verification_status = (
+                    "verified_live" if getattr(raw, "is_verified", True) else "unverified"
+                )
+                if getattr(raw, "is_verified", True):
+                    existing.last_verified_at = now
                 existing.last_seen_at = now
                 if existing.state == "new" and not (ev.passed and getattr(raw, "is_verified", True)):
                     existing.state = "ignored"
+                sync_listing_viability(existing, now_dt=now)
                 target_listing = existing
             else:
                 target_listing = Listing(
@@ -494,10 +518,16 @@ async def run_provider_for_item(
                     matched_bundle_names=ev.matched_bundle_names,
                     deal_score=ev.deal_score,
                     deal_reason=ev_reason,
+                    score_breakdown=dict(getattr(ev, "score_breakdown", None) or {}),
+                    verification_status=(
+                        "verified_live" if getattr(raw, "is_verified", True) else "unverified"
+                    ),
+                    last_verified_at=now if getattr(raw, "is_verified", True) else None,
                     state="new" if (ev.passed and getattr(raw, "is_verified", True)) else "ignored",
                     first_seen_at=now,
                     last_seen_at=now,
                 )
+                sync_listing_viability(target_listing, now_dt=now)
                 session.add(target_listing)
                 session.flush()
 
@@ -582,6 +612,7 @@ async def run_provider_for_item(
         from argos.providers.vendor_verifier import _looks_dead, fetch_vendor_page_html
 
         expired_ids: List[tuple[int, str]] = []
+        verified_live_ids: List[int] = []
         for stale_id, stale_url in stale_candidates:
             try:
                 if provider_name == "facebook_browser":
@@ -593,6 +624,8 @@ async def run_provider_for_item(
                     )
                     if fb_live is False:
                         expired_ids.append((stale_id, "expired_on_recheck:fb_unavailable"))
+                    elif fb_live is True:
+                        verified_live_ids.append(stale_id)
                     continue
                 st_code, st_html, st_final = await fetch_vendor_page_html(stale_url)
                 if _looks_dead(st_code, st_html):
@@ -601,16 +634,27 @@ async def run_provider_for_item(
                     parsed_st = parse_stock_page(st_html, st_final or stale_url)
                     if parsed_st.in_stock is False:
                         expired_ids.append((stale_id, "expired_on_recheck:out_of_stock"))
+                    else:
+                        verified_live_ids.append(stale_id)
             except Exception as exc:
                 logger.debug("Stale link recheck error for listing %s: %s", stale_id, exc)
-        if expired_ids:
+        if expired_ids or verified_live_ids:
             with get_session() as session:
+                recheck_now = utcnow()
                 for exp_id, exp_reason in expired_ids:
                     row = session.get(Listing, exp_id)
                     if row and row.state in ("new", "notified"):
                         row.state = "quiesced_expired"
+                        row.verification_status = "dead"
                         row.deal_reason = exp_reason
-                        row.last_seen_at = utcnow()
+                        row.last_seen_at = recheck_now
+                        sync_listing_viability(row, now_dt=recheck_now)
+                for live_id in verified_live_ids:
+                    row = session.get(Listing, live_id)
+                    if row:
+                        row.verification_status = "verified_live"
+                        row.last_verified_at = recheck_now
+                        sync_listing_viability(row, now_dt=recheck_now)
 
     return {
         "provider": provider_name,
@@ -847,9 +891,15 @@ async def ingest_external_listing(
 class SchedulerService:
     """Periodic background loop checking due (watch_item, provider) pairs."""
 
-    def __init__(self, settings: Settings, alert_cb: Optional[AlertCallback] = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        alert_cb: Optional[AlertCallback] = None,
+        run_research_loop: bool = True,
+    ) -> None:
         self.settings = settings
         self.alert_cb = alert_cb
+        self.run_research_loop = run_research_loop
         self._task: Optional[asyncio.Task] = None
         self._research_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
@@ -859,7 +909,7 @@ class SchedulerService:
         self._stop_event.clear()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._loop(), name="argos-scheduler")
-        if self._research_task is None or self._research_task.done():
+        if self.run_research_loop and (self._research_task is None or self._research_task.done()):
             self._research_task = asyncio.create_task(self._research_loop(), name="argos-research")
 
     async def stop(self) -> None:
@@ -987,6 +1037,22 @@ class SchedulerService:
                     if is_due(states.get(pname), interval, now=now):
                         due_pairs.append((item.id, pname))
 
+        if self.settings.enable_queue_dispatch:
+            with get_session() as session:
+                reclaimed = reclaim_stale_jobs(session, stale_minutes=15)
+                if reclaimed:
+                    logger.warning("Reclaimed %d stale job(s) from JobQueue.", reclaimed)
+                for item_id, pname in due_pairs:
+                    enqueue_job(
+                        session,
+                        queue=queue_for_provider(pname),
+                        job_type="scan_provider",
+                        watch_item_id=item_id,
+                        provider=pname,
+                        priority=5,
+                    )
+            return [{"queued": True, "watch_item_id": iid, "provider": p} for iid, p in due_pairs]
+
         outcomes: List[dict] = []
         for item_id, pname in due_pairs:
             if self._stop_event.is_set():
@@ -994,6 +1060,109 @@ class SchedulerService:
             res = await run_provider_for_item(item_id, pname, self.settings, alert_cb=self.alert_cb)
             outcomes.append(res)
         return outcomes
+
+
+class QueueWorkerService:
+    """Dedicated worker loop consuming jobs from Postgres-backed JobQueue."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        queues: List[str],
+        alert_cb: Optional[AlertCallback] = None,
+        role_name: str = "worker",
+    ) -> None:
+        self.settings = settings
+        self.queues = list(queues)
+        self.alert_cb = alert_cb
+        self.worker_id = default_worker_id(role_name)
+        self._task: Optional[asyncio.Task] = None
+        self._stop_event = asyncio.Event()
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop(), name=f"argos-q-{','.join(self.queues)}")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    async def process_one(self) -> bool:
+        """Claim and execute at most one job for this worker's queues."""
+        with get_session() as session:
+            job = claim_next_job(session, self.queues, self.worker_id)
+            if job is None:
+                return False
+            job_id = job.id
+            job_type = job.job_type
+            watch_item_id = job.watch_item_id
+            provider = job.provider
+            payload = dict(job.payload or {})
+
+        try:
+            if job_type == "scan_provider" and watch_item_id and provider:
+                await run_provider_for_item(
+                    watch_item_id, provider, self.settings, alert_cb=self.alert_cb
+                )
+            elif job_type == "induct_item" and watch_item_id:
+                from argos.inductor import process_queued_item_research
+
+                res_id = await process_queued_item_research(
+                    watch_item_id, self.settings, fetch_image=True
+                )
+                if res_id:
+                    with get_session() as session:
+                        it = session.get(WatchItem, res_id)
+                        if it and it.status == "active":
+                            for pname in it.active_providers or []:
+                                enqueue_job(
+                                    session,
+                                    queue=queue_for_provider(pname),
+                                    job_type="scan_provider",
+                                    watch_item_id=res_id,
+                                    provider=pname,
+                                    priority=3,
+                                )
+            elif job_type == "reinduct_item" and watch_item_id:
+                from argos.inductor import reinduct_item
+
+                await reinduct_item(
+                    watch_item_id,
+                    self.settings,
+                    fetch_image=bool(payload.get("fetch_image", False)),
+                )
+            with get_session() as session:
+                complete_job(session, job_id)
+        except Exception as exc:
+            logger.exception("Queue job %s (%s) failed: %s", job_id, job_type, exc)
+            with get_session() as session:
+                fail_job(session, job_id, str(exc))
+        return True
+
+    async def _loop(self) -> None:
+        load_all_providers()
+        logger.info("QueueWorkerService started (queues=%s, id=%s)", self.queues, self.worker_id)
+        while not self._stop_event.is_set():
+            did_work = False
+            try:
+                did_work = await self.process_one()
+            except Exception as exc:
+                logger.exception("QueueWorkerService loop error: %s", exc)
+            if did_work:
+                await asyncio.sleep(0.05)
+                continue
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(), timeout=float(self.settings.worker_poll_seconds)
+                )
+            except asyncio.TimeoutError:
+                continue
 
 def build_close_to_target_digest(
     session: Session,

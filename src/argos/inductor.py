@@ -24,6 +24,7 @@ from argos.providers.link_resolver import is_intermediary_domain, is_non_retail_
 from argos.providers.registry import default_active_providers, select_providers_for_item
 from argos.providers.stock_page import fetch_stock_page
 from argos.providers.web_search import search_web
+from argos.specs import lookup_spec_cache, normalize_structured_spec, save_spec_cache
 
 logger = logging.getLogger(__name__)
 
@@ -658,6 +659,44 @@ def _slug_title_from_url(url: str) -> str:
     return re.sub(r"[-_]+", " ", slug).strip().title() or url
 
 
+def _build_structured_spec_from_plan(
+    *,
+    item_name: str,
+    raw_request: str,
+    category: str,
+    part_number: str = "",
+    negative_keywords: Optional[List[str]] = None,
+    msrp_source_url: str = "",
+    plan: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Derive a typed structured_spec dict from induction results."""
+    raw_spec = (plan or {}).get("structured_spec") if isinstance(plan, dict) else None
+    spec_in: Dict[str, Any] = dict(raw_spec) if isinstance(raw_spec, dict) else {}
+    text_lc = f"{item_name} {raw_request}".lower()
+    if not spec_in.get("brand"):
+        first_word = (item_name or raw_request or "").strip().split(" ", 1)[0].strip(",.")
+        if first_word and len(first_word) >= 3 and first_word.isalpha():
+            spec_in["brand"] = first_word
+    if part_number and not spec_in.get("model_numbers"):
+        spec_in["model_numbers"] = [part_number]
+    if "genuine" in text_lc or "oem" in text_lc or "holley" in text_lc or "ac hydraulics" in text_lc:
+        spec_in.setdefault("must_be_genuine", True)
+    kit_m = re.search(r"\b(\d+\s*x\s*\d+\s*gb)\b", text_lc)
+    if kit_m and not spec_in.get("kit_geometry"):
+        spec_in["kit_geometry"] = kit_m.group(1).replace(" ", "")
+    elif "bare tool" in text_lc and not spec_in.get("kit_geometry"):
+        spec_in["kit_geometry"] = "bare_tool"
+    if msrp_source_url and not spec_in.get("baseline_source"):
+        dom = urlparse(msrp_source_url).netloc.lower().removeprefix("www.")
+        spec_in["baseline_source"] = dom or msrp_source_url[:120]
+    return normalize_structured_spec(
+        spec_in,
+        name=item_name,
+        category=category,
+        negative_keywords=negative_keywords,
+    )
+
+
 async def induct_item(
     raw_request: str,
     settings: Settings,
@@ -815,6 +854,15 @@ async def induct_item(
         has_watch_url=bool(clean_watch_url),
     )
     item_queries = [str(q) for q in (plan.get("search_queries") or [short_q])][:5]
+    structured_spec = _build_structured_spec_from_plan(
+        item_name=item_name,
+        raw_request=raw_request,
+        category=category,
+        part_number=locals().get("part_number", ""),
+        negative_keywords=[str(k) for k in (plan.get("negative_keywords") or [])],
+        msrp_source_url=locals().get("msrp_source_url", ""),
+        plan=plan,
+    )
     image_meta: Dict[str, Any] = {"image_url": "", "image_data": None, "image_mime": ""}
     if fetch_image:
         image_meta = await fetch_product_image(
@@ -847,6 +895,7 @@ async def induct_item(
             item.watch_mode = mode
             item.watch_url = clean_watch_url
             item.last_stock_state = initial_stock_state
+            item.structured_spec = structured_spec
             item.induction_summary = str(plan.get("induction_summary") or "")
             item.research_status = "ready"
             item.research_error = ""
@@ -883,6 +932,7 @@ async def induct_item(
                 wishlist_notes=(wishlist_notes or "").strip(),
                 pinned_url=(pinned_url or "").strip(),
                 variant_specs=dict(variant_specs or {}),
+                structured_spec=structured_spec,
                 induction_summary=str(plan.get("induction_summary") or ""),
                 image_url=str(image_meta.get("image_url") or ""),
                 image_data=image_meta.get("image_data"),
@@ -890,6 +940,7 @@ async def induct_item(
             )
             session.add(item)
         session.flush()
+        save_spec_cache(session, item)
 
         # Store observed benchmarks from research + local Craigslist probe (excluding forums/discussion URLs).
         for hit in retail_hits[:5]:
@@ -1038,6 +1089,15 @@ async def reinduct_item(
 
         item.name = canonical_name[:255]
         item.category = sector[:100]
+        item.structured_spec = _build_structured_spec_from_plan(
+            item_name=item.name,
+            raw_request=item.raw_request,
+            category=item.category,
+            part_number=part_number,
+            negative_keywords=[str(k) for k in (plan.get("negative_keywords") or item.negative_keywords or [])],
+            msrp_source_url=msrp_source_url or "",
+            plan=plan,
+        )
         if item_queries:
             item.search_queries = item_queries
         if plan.get("required_tokens"):
@@ -1073,6 +1133,7 @@ async def reinduct_item(
                 )
             )
         session.flush()
+        save_spec_cache(session, item)
         return {
             "id": item.id,
             "name": item.name,
@@ -1124,11 +1185,17 @@ def enqueue_item_research(
         default_vis = owner.default_wishlist_visibility if owner else "private"
         vis = (wishlist_visibility or default_vis or "private").strip().lower()
         target_usd = _to_float(max_price_usd)
+        cached = lookup_spec_cache(session, raw_request)
+        initial_spec = (
+            dict(cached.structured_spec)
+            if cached and isinstance(cached.structured_spec, dict)
+            else normalize_structured_spec({}, name=provisional_name, category="general")
+        )
         item = WatchItem(
             user_id=resolved_uid,
             name=provisional_name,
             raw_request=raw_request,
-            category="in_stock_watch" if url_only_stock else "researching",
+            category=cached.category if cached and not url_only_stock else ("in_stock_watch" if url_only_stock else "researching"),
             search_queries=[_clean_short_query(provisional_name)],
             new_deal_target_usd=target_usd,
             active_providers=["stock_page"] if url_only_stock else default_active_providers(),
@@ -1145,6 +1212,7 @@ def enqueue_item_research(
             wishlist_notes=(wishlist_notes or "").strip(),
             pinned_url=(pinned_url or "").strip(),
             variant_specs=dict(variant_specs or {}),
+            structured_spec=initial_spec,
             induction_summary=(
                 f"Monitoring {clean_url} for back-in-stock availability..."
                 if url_only_stock
@@ -1154,6 +1222,16 @@ def enqueue_item_research(
         )
         session.add(item)
         session.flush()
+        if settings.enable_queue_dispatch:
+            from argos.job_queue import enqueue_job
+
+            enqueue_job(
+                session,
+                queue="ai",
+                job_type="induct_item",
+                watch_item_id=item.id,
+                priority=2,
+            )
         return item.id
 
 

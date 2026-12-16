@@ -11,7 +11,7 @@ import {
 import { TargetPriceReasoning } from "./components/TargetPriceReasoning";
 import { WatchDetailDialog } from "./components/WatchDetailDialog";
 import { WishlistsView } from "./components/WishlistsView";
-import { apiJson, formatMoney, safeHref } from "./lib/api";
+import { apiJson, formatMoney, formatRelativeTime, safeHref } from "./lib/api";
 import type { AuthState, DashboardPayload, WatchItemView, WishlistVisibility } from "./types";
 
 type PageKey = "watches" | "deals" | "wishlists" | "admin";
@@ -551,7 +551,7 @@ export function App() {
                         checked={quickMode === "deal"}
                         onChange={() => setQuickMode("deal")}
                       />
-                      <span>Deal Hunt</span>
+                      <span>Best Price (Deal Hunt)</span>
                     </label>
                     <button
                       type="button"
@@ -583,7 +583,7 @@ export function App() {
                         checked={quickMode === "in_stock"}
                         onChange={() => setQuickMode("in_stock")}
                       />
-                      <span>Availability Hunt</span>
+                      <span>Back in Stock (Availability)</span>
                     </label>
                     <button
                       type="button"
@@ -934,8 +934,14 @@ export function App() {
                               <span>
                                 {topDeal.provider_display || topDeal.provider}
                                 {topDeal.meets_target ? " · At target" : ""}
+                                {topDeal.verification_status === "verified_live"
+                                  ? ` · Verified ${formatRelativeTime(topDeal.last_verified_at || topDeal.last_seen_at)}`
+                                  : ""}
                               </span>
-                              <strong className="num">{formatMoney(topDeal.landed_cost_usd)}</strong>
+                              <strong className="num">
+                                {formatMoney(topDeal.landed_cost_usd)}
+                                {topDeal.shipping_usd > 0 ? ` (+$${topDeal.shipping_usd.toFixed(0)} ship)` : ""}
+                              </strong>
                             </div>
                             {topDealHref ? (
                               <a href={topDealHref} target="_blank" rel="noreferrer noopener">
@@ -944,6 +950,11 @@ export function App() {
                             ) : (
                               <span>{topDeal.title}</span>
                             )}
+                            {topDeal.score_breakdown?.spec_note || topDeal.deal_reason ? (
+                              <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                                {topDeal.score_breakdown?.spec_note || topDeal.deal_reason}
+                              </div>
+                            ) : null}
                             <DealFeedbackStrip
                               listingId={topDeal.id}
                               compact
@@ -959,6 +970,29 @@ export function App() {
                               : item.induction_summary}
                           </span>
                         )}
+                        {item.structured_spec &&
+                        (item.structured_spec.brand ||
+                          item.structured_spec.kit_geometry ||
+                          item.structured_spec.must_be_genuine ||
+                          (item.structured_spec.excludes && item.structured_spec.excludes.length > 0)) ? (
+                          <div className="badge-row" style={{ marginTop: "0.45rem" }}>
+                            {item.structured_spec.brand ? (
+                              <span className="badge">Brand: {item.structured_spec.brand}</span>
+                            ) : null}
+                            {item.structured_spec.kit_geometry ? (
+                              <span className="badge">Kit: {item.structured_spec.kit_geometry}</span>
+                            ) : null}
+                            {item.structured_spec.must_be_genuine ? (
+                              <span className="badge badge-teal">Genuine Only</span>
+                            ) : null}
+                            {item.structured_spec.excludes && item.structured_spec.excludes.length > 0 ? (
+                              <span className="badge">
+                                Excludes {item.structured_spec.excludes.length} term
+                                {item.structured_spec.excludes.length === 1 ? "" : "s"}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="watch-card-actions">

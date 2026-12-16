@@ -44,6 +44,10 @@ export function WatchDetailDialog({
   const [vsColors, setVsColors] = useState("");
   const [vsInclude, setVsInclude] = useState("");
   const [vsExclude, setVsExclude] = useState("");
+  const [specBrand, setSpecBrand] = useState("");
+  const [specKit, setSpecKit] = useState("");
+  const [specGenuine, setSpecGenuine] = useState(false);
+  const [specExcludes, setSpecExcludes] = useState("");
   const [sharedIds, setSharedIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -67,6 +71,11 @@ export function WatchDetailDialog({
     setVsColors((vs.colors || []).join(", "));
     setVsInclude((vs.must_include || []).join(", "));
     setVsExclude((vs.must_exclude || []).join(", "));
+    const ss = item.structured_spec || {};
+    setSpecBrand(ss.brand || "");
+    setSpecKit(ss.kit_geometry || "");
+    setSpecGenuine(Boolean(ss.must_be_genuine));
+    setSpecExcludes((ss.excludes || []).join(", "));
     setSharedIds(item.shared_viewer_ids || []);
   }, [item]);
 
@@ -107,6 +116,13 @@ export function WatchDetailDialog({
             ...(vsColors.trim() ? { colors: vsColors.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
             ...(vsInclude.trim() ? { must_include: vsInclude.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
             ...(vsExclude.trim() ? { must_exclude: vsExclude.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+          },
+          structured_spec: {
+            ...(item.structured_spec || {}),
+            brand: specBrand.trim(),
+            kit_geometry: specKit.trim(),
+            must_be_genuine: specGenuine,
+            excludes: specExcludes.split(",").map((s) => s.trim()).filter(Boolean),
           },
           shared_viewer_ids: vis === "selected_users" ? sharedIds : undefined,
         }),
@@ -426,43 +442,91 @@ export function WatchDetailDialog({
               <label htmlFor="wd-rad">Local Radius (mi)</label>
               <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
             </div>
-            <div className="field">
-              <label htmlFor="wd-max-deals" title="Keep only the top N highest-scoring deals; weaker deals are retired automatically (0 = unlimited)">
-                Max Kept Deals
-              </label>
+          </div>
+
+          <details style={{ margin: "0.75rem 0", padding: "0.65rem 0.85rem", border: "1px solid var(--border)", borderRadius: "10px" }}>
+            <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.9rem" }}>
+              Advanced &amp; How Argos Sees This
+            </summary>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.75rem", marginTop: "0.75rem" }}>
+              <div className="field">
+                <label htmlFor="wd-max-deals" title="Keep only the top N highest-scoring deals; weaker deals are retired automatically (0 = unlimited)">
+                  Max Kept Deals
+                </label>
+                <input
+                  id="wd-max-deals"
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={maxActiveDeals}
+                  onChange={(e) => setMaxActiveDeals(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-spec-brand">Brand</label>
+                <input
+                  id="wd-spec-brand"
+                  type="text"
+                  placeholder="e.g. Holley, Milwaukee"
+                  value={specBrand}
+                  onChange={(e) => setSpecBrand(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="wd-spec-kit">Kit / Geometry</label>
+                <input
+                  id="wd-spec-kit"
+                  type="text"
+                  placeholder="e.g. 2x32GB, bare_tool"
+                  value={specKit}
+                  onChange={(e) => setSpecKit(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field" style={{ marginTop: "0.6rem" }}>
+              <label htmlFor="wd-spec-excludes">Excluded Terms (comma-separated)</label>
               <input
-                id="wd-max-deals"
-                type="number"
-                min={0}
-                max={50}
-                value={maxActiveDeals}
-                onChange={(e) => setMaxActiveDeals(e.target.value)}
+                id="wd-spec-excludes"
+                type="text"
+                placeholder="e.g. clone, replica, battery only, ECC"
+                value={specExcludes}
+                onChange={(e) => setSpecExcludes(e.target.value)}
               />
             </div>
-          </div>
 
-          <div className="field">
-            <label htmlFor="wd-url">Direct Stock Page URL (optional)</label>
-            <input
-              id="wd-url"
-              type="url"
-              placeholder="https://store.example.com/product/..."
-              value={watchUrl}
-              onChange={(e) => setWatchUrl(e.target.value)}
-            />
-          </div>
+            <div className="field" style={{ marginTop: "0.6rem" }}>
+              <label htmlFor="wd-url">Direct Stock Page URL (optional)</label>
+              <input
+                id="wd-url"
+                type="url"
+                placeholder="https://store.example.com/product/..."
+                value={watchUrl}
+                onChange={(e) => setWatchUrl(e.target.value)}
+              />
+            </div>
 
-          <label
-            className="checkbox-row"
-            title="Restrict eBay searches to US, Canada, and Mexico sellers to avoid overseas shipping delays and customs; uncheck to allow worldwide listings."
-          >
-            <input
-              type="checkbox"
-              checked={northAmericaOnly}
-              onChange={(e) => setNorthAmericaOnly(e.target.checked)}
-            />
-            North America only (US / CA / MX) on eBay
-          </label>
+            <label className="checkbox-row" style={{ marginTop: "0.5rem" }}>
+              <input
+                type="checkbox"
+                checked={specGenuine}
+                onChange={(e) => setSpecGenuine(e.target.checked)}
+              />
+              Genuine / OEM only (reject clones &amp; replicas)
+            </label>
+
+            <label
+              className="checkbox-row"
+              title="Restrict eBay searches to US, Canada, and Mexico sellers to avoid overseas shipping delays and customs; uncheck to allow worldwide listings."
+            >
+              <input
+                type="checkbox"
+                checked={northAmericaOnly}
+                onChange={(e) => setNorthAmericaOnly(e.target.checked)}
+              />
+              North America only (US / CA / MX) on eBay
+            </label>
+          </details>
 
           <label className="checkbox-row">
             <input

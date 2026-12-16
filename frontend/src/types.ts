@@ -6,6 +6,18 @@ export interface VariantSpecs {
   must_exclude?: string[];
 }
 
+export interface StructuredSpec {
+  brand?: string;
+  core_noun?: string;
+  model_numbers?: string[];
+  must_be_genuine?: boolean;
+  kit_geometry?: string;
+  platform_fitment?: string;
+  condition_floor?: "any" | "new" | "used_good";
+  excludes?: string[];
+  baseline_source?: string;
+}
+
 export interface AiEndpointItem {
   id: string;
   name: string;
@@ -86,6 +98,15 @@ export interface DealListing {
   deal_score: number;
   deal_reason: string;
   state: string;
+  verification_status?: "verified_live" | "unverified" | "dead" | "stale";
+  last_verified_at?: string | null;
+  score_breakdown?: {
+    reasons?: string[];
+    spec_note?: string;
+    spec_delta?: number;
+    effective_target_usd?: number | null;
+    landed_cost_usd?: number;
+  };
   meets_target?: boolean;
   pct_vs_baseline?: number | null;
   last_seen_at?: string | null;
@@ -145,6 +166,7 @@ export interface WatchItemView {
   wishlist_notes: string;
   pinned_url?: string;
   variant_specs?: VariantSpecs;
+  structured_spec?: StructuredSpec;
   north_america_only?: boolean;
   max_active_deals?: number;
   shared_viewer_ids: number[];

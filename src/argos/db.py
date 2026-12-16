@@ -91,6 +91,25 @@ def ensure_schema_migrations(engine: Engine) -> None:
         statements.append("ALTER TABLE watch_items ADD COLUMN pinned_url TEXT NOT NULL DEFAULT ''")
     if "variant_specs" not in cols:
         statements.append(f"ALTER TABLE watch_items ADD COLUMN variant_specs {json_type} NOT NULL DEFAULT '{{}}'")
+    if "structured_spec" not in cols:
+        statements.append(f"ALTER TABLE watch_items ADD COLUMN structured_spec {json_type} NOT NULL DEFAULT '{{}}'")
+
+    if "listings" in tables:
+        lcols = {col["name"] for col in inspector.get_columns("listings")}
+        if "is_viable" not in lcols:
+            statements.append(
+                f"ALTER TABLE listings ADD COLUMN is_viable BOOLEAN NOT NULL DEFAULT {bool_true}"
+            )
+        if "last_verified_at" not in lcols:
+            statements.append("ALTER TABLE listings ADD COLUMN last_verified_at TIMESTAMP")
+        if "verification_status" not in lcols:
+            statements.append(
+                "ALTER TABLE listings ADD COLUMN verification_status VARCHAR(32) NOT NULL DEFAULT 'unverified'"
+            )
+        if "score_breakdown" not in lcols:
+            statements.append(
+                f"ALTER TABLE listings ADD COLUMN score_breakdown {json_type} NOT NULL DEFAULT '{{}}'"
+            )
 
     bool_true = "TRUE" if engine.dialect.name == "postgresql" else "1"
     if "north_america_only" not in cols:

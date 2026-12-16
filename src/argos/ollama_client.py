@@ -8,7 +8,12 @@ from typing import Any, Optional
 
 import httpx
 
-from argos.ai_settings import ACTIVE_AI_FEATURE, ResolvedAiEndpoint, resolve_ai_target
+from argos.ai_settings import (
+    ACTIVE_AI_FEATURE,
+    ResolvedAiEndpoint,
+    resolve_ai_fallback_target,
+    resolve_ai_target,
+)
 from argos.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -114,10 +119,50 @@ async def chat_json(
     if target is None:
         return None
     timeout = float(timeout_seconds or settings.ollama_timeout_seconds)
+
+    # Route long-context (>48K chars) prompts away from local GPU to cloud fallback if configured.
+    prompt_chars = len(system_prompt or "") + len(user_prompt or "")
+    if (
+        endpoint_override is None
+        and target.api_format == "ollama"
+        and prompt_chars > 48000
+    ):
+        long_ctx_target = resolve_ai_fallback_target(
+            settings, exclude_endpoint_id=target.endpoint_id, feature=effective_feature
+        )
+        if long_ctx_target is not None:
+            logger.info(
+                "Routing long prompt (%d chars) from %s to cloud fallback %s",
+                prompt_chars,
+                target.endpoint_id,
+                long_ctx_target.endpoint_id,
+            )
+            target = long_ctx_target
+
     try:
         return await _post_chat_request(target, system_prompt, user_prompt, timeout)
     except Exception as exc:
         logger.warning("AI chat_json failed (%s via %s): %s", target.model, target.endpoint_id, exc)
+        if endpoint_override is None:
+            fallback = resolve_ai_fallback_target(
+                settings, exclude_endpoint_id=target.endpoint_id, feature=effective_feature
+            )
+            if fallback is not None:
+                logger.info(
+                    "Falling back from %s to %s (%s)",
+                    target.endpoint_id,
+                    fallback.endpoint_id,
+                    fallback.model,
+                )
+                try:
+                    return await _post_chat_request(fallback, system_prompt, user_prompt, timeout)
+                except Exception as fb_exc:
+                    logger.warning(
+                        "AI fallback failed (%s via %s): %s",
+                        fallback.model,
+                        fallback.endpoint_id,
+                        fb_exc,
+                    )
         return None
 
 

@@ -263,3 +263,39 @@ def resolve_ai_target(
         api_key=api_key,
         api_format=api_format,
     )
+
+
+def resolve_ai_fallback_target(
+    settings: Settings,
+    exclude_endpoint_id: str = "",
+    feature: Optional[str] = None,
+) -> Optional[ResolvedAiEndpoint]:
+    """Return a configured cloud fallback AI endpoint (e.g. google-gemini) if available."""
+    cfg = load_ai_endpoints_config(settings)
+    if cfg.get("active_endpoint_id") == DISABLED_ENDPOINT_ID:
+        return None
+    candidates = [
+        ep
+        for ep in cfg.get("endpoints", [])
+        if ep.get("id") != exclude_endpoint_id
+        and str(ep.get("api_key") or "").strip()
+        and (not feature or (ep.get("authorized_features") or {}).get(feature, True))
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda e: (0 if "gemini" in str(e.get("id", "")).lower() else 1, e.get("id", "")))
+    ep = candidates[0]
+    base_url = str(ep.get("base_url") or "").strip().rstrip("/")
+    model = str(ep.get("model") or "").strip()
+    api_key = str(ep.get("api_key") or "").strip()
+    if not base_url or not model:
+        return None
+    api_format = resolve_ai_format(base_url, api_key, ep.get("api_format", "auto"))
+    return ResolvedAiEndpoint(
+        endpoint_id=ep["id"],
+        name=ep["name"],
+        base_url=base_url,
+        model=model,
+        api_key=api_key,
+        api_format=api_format,
+    )

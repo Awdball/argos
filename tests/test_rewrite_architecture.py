@@ -1,0 +1,260 @@
+"""Tests for structured specs, unified listing viability, JobQueue, and GPU-aware AI routing."""
+
+from datetime import timedelta
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from argos.ai_settings import save_ai_endpoints_config
+from argos.companion import build_item_companion_view
+from argos.config import Settings
+from argos.db import get_session, init_db
+from argos.job_queue import (
+    claim_next_job,
+    complete_job,
+    enqueue_job,
+    fail_job,
+    get_queue_stats,
+    queue_for_provider,
+    reclaim_stale_jobs,
+)
+from argos.models import Listing, WatchItem, utcnow
+from argos.ollama_client import chat_json
+from argos.providers.base import RawListing
+from argos.scoring import evaluate_listing
+from argos.specs import (
+    compute_listing_viability,
+    lookup_spec_cache,
+    normalize_structured_spec,
+    save_spec_cache,
+    sync_listing_viability,
+)
+
+
+@pytest.fixture
+def temp_db(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'test_rewrite.db'}"
+    init_db(db_url)
+    return Settings(database_url=db_url)
+
+
+def test_structured_spec_scoring_and_breakdown(temp_db):
+    item = WatchItem(
+        name="Holley 4150 Carburetor",
+        raw_request="Holley 4150 650cfm carburetor",
+        category="automotive",
+        retail_baseline_usd=600.0,
+        new_deal_target_usd=500.0,
+        used_deal_target_usd=350.0,
+        structured_spec=normalize_structured_spec(
+            {
+                "brand": "Holley",
+                "must_be_genuine": True,
+                "condition_floor": "new",
+                "excludes": ["proform", "brawler"],
+            },
+            name="Holley 4150 Carburetor",
+            category="automotive",
+        ),
+    )
+
+    bad_brand = RawListing(
+        provider="ebay",
+        external_id="1",
+        url="https://ebay.com/itm/1",
+        title="650 CFM 4150 Carburetor",
+        price_usd=420.0,
+        shipping_usd=0.0,
+        condition="new",
+    )
+    ev1 = evaluate_listing(bad_brand, item, temp_db)
+    assert not ev1.passed
+    assert "non_genuine_or_clone" in ev1.reason
+
+    bad_excl = RawListing(
+        provider="ebay",
+        external_id="2",
+        url="https://ebay.com/itm/2",
+        title="Holley Proform 4150 Carburetor",
+        price_usd=420.0,
+        shipping_usd=0.0,
+        condition="new",
+    )
+    ev2 = evaluate_listing(bad_excl, item, temp_db)
+    assert not ev2.passed
+    assert "negative_keyword:proform" in ev2.reason
+
+    good = RawListing(
+        provider="ebay",
+        external_id="3",
+        url="https://ebay.com/itm/3",
+        title="Genuine Holley 4150 650CFM Carburetor",
+        price_usd=420.0,
+        shipping_usd=10.0,
+        condition="new",
+    )
+    ev3 = evaluate_listing(good, item, temp_db)
+    assert ev3.passed
+    assert ev3.score_breakdown["landed_cost_usd"] == 430.0
+    assert ev3.score_breakdown["reasons"]
+
+
+def test_spec_cache_roundtrip(temp_db):
+    with get_session() as session:
+        item = WatchItem(
+            name="Milwaukee M18 Fuel Blower",
+            raw_request="Milwaukee M18 Fuel Blower 2724-20",
+            category="tools",
+            retail_baseline_usd=179.0,
+            structured_spec={"brand": "Milwaukee", "kit_geometry": "bare_tool"},
+            trusted_retailers=[{"name": "Home Depot", "domain": "homedepot.com"}],
+            active_providers=["ebay", "homedepot"],
+        )
+        session.add(item)
+        session.flush()
+        save_spec_cache(session, item)
+
+    with get_session() as session:
+        hit = lookup_spec_cache(session, "  milwaukee  m18 fuel blower 2724-20 ")
+        assert hit is not None
+        assert hit.structured_spec["brand"] == "Milwaukee"
+        assert hit.hit_count == 2
+
+
+def test_unified_listing_viability_filters_companion(temp_db):
+    with get_session() as session:
+        item = WatchItem(
+            name="2x32GB DDR4 RAM",
+            raw_request="2x32GB DDR4 RAM",
+            category="computer_hardware",
+            retail_baseline_usd=150.0,
+            used_deal_target_usd=110.0,
+            active_providers=["ebay"],
+        )
+        session.add(item)
+        session.flush()
+
+        live_lst = Listing(
+            watch_item_id=item.id,
+            provider="ebay",
+            external_id="live1",
+            url="https://ebay.com/itm/live1",
+            title="Corsair 2x32GB DDR4 3600",
+            price_usd=95.0,
+            shipping_usd=0.0,
+            landed_cost_usd=95.0,
+            condition="used",
+            deal_score=80.0,
+            deal_reason="$95 (14% under $110 target)",
+            state="new",
+            verification_status="verified_live",
+        )
+        sync_listing_viability(live_lst)
+
+        dead_lst = Listing(
+            watch_item_id=item.id,
+            provider="facebook_browser",
+            external_id="dead1",
+            url="https://facebook.com/marketplace/item/1",
+            title="DDR4 RAM",
+            price_usd=20.0,
+            shipping_usd=0.0,
+            landed_cost_usd=20.0,
+            condition="used",
+            deal_score=0.0,
+            deal_reason="below_sane_price_floor:$20.00<$27.00",
+            state="ignored",
+        )
+        sync_listing_viability(dead_lst)
+        assert live_lst.is_viable is True
+        assert dead_lst.is_viable is False
+
+        session.add_all([live_lst, dead_lst])
+        session.flush()
+        session.refresh(item)
+
+        view = build_item_companion_view(item, {}, temp_db)
+        assert len(view["viable_secondhand_deals"]) == 1
+        assert view["viable_secondhand_deals"][0]["external_id"] if "external_id" in view["viable_secondhand_deals"][0] else view["viable_secondhand_deals"][0]["title"] == "Corsair 2x32GB DDR4 3600"
+        assert compute_listing_viability(dead_lst) is False
+
+
+def test_job_queue_lifecycle_and_routing(temp_db):
+    assert queue_for_provider("ebay") == "http"
+    assert queue_for_provider("facebook_browser") == "browser"
+    assert queue_for_provider("costco_browser") == "browser"
+
+    with get_session() as session:
+        j1 = enqueue_job(session, queue="http", job_type="scan_provider", watch_item_id=None, provider="ebay", priority=5)
+        j1_dup = enqueue_job(session, queue="http", job_type="scan_provider", watch_item_id=None, provider="ebay", priority=2)
+        assert j1.id == j1_dup.id
+        assert j1.priority == 2
+
+        claimed = claim_next_job(session, ["http"], "worker-http:1")
+        assert claimed is not None
+        assert claimed.id == j1.id
+        assert claimed.status == "running"
+
+        stats = get_queue_stats(session)
+        assert stats["http"]["running"] == 1
+
+        fail_job(session, claimed.id, "timeout", retry_delay_seconds=0)
+        session.flush()
+        assert claimed.status == "pending"
+
+        claimed2 = claim_next_job(session, ["http"], "worker-http:1")
+        assert claimed2 is not None
+        claimed2.locked_at = utcnow() - timedelta(minutes=20)
+        session.flush()
+        assert reclaim_stale_jobs(session, stale_minutes=15) == 1
+
+        claimed3 = claim_next_job(session, ["http"], "worker-http:1")
+        assert claimed3 is not None
+        complete_job(session, claimed3.id)
+        assert claimed3.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_gpu_aware_ai_fallback_on_error(temp_db):
+    save_ai_endpoints_config(
+        {
+            "active_endpoint_id": "local-ollama",
+            "endpoints": [
+                {
+                    "id": "local-ollama",
+                    "name": "Local Ollama",
+                    "base_url": "http://ollama:11434",
+                    "model": "qwen3.8:27b",
+                    "api_format": "ollama",
+                },
+                {
+                    "id": "google-gemini",
+                    "name": "Google Gemini",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "model": "gemini-3-flash-preview",
+                    "api_format": "openai",
+                    "api_key": "test-gemini-key",
+                },
+            ],
+        },
+        temp_db,
+    )
+
+    calls = []
+
+    async def fake_post(target, sys_p, usr_p, timeout):
+        calls.append(target.endpoint_id)
+        if target.endpoint_id == "local-ollama":
+            raise RuntimeError("GPU OOM")
+        return {"ok": True}
+
+    with patch("argos.ollama_client._post_chat_request", new=AsyncMock(side_effect=fake_post)):
+        res = await chat_json("sys", "usr", temp_db)
+        assert res == {"ok": True}
+        assert calls == ["local-ollama", "google-gemini"]
+
+    calls.clear()
+    with patch("argos.ollama_client._post_chat_request", new=AsyncMock(side_effect=fake_post)):
+        res_long = await chat_json("sys", "x" * 50000, temp_db)
+        assert res_long == {"ok": True}
+        assert calls == ["google-gemini"]

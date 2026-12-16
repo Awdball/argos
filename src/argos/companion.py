@@ -26,18 +26,15 @@ from argos.models import (
 from argos.providers.link_resolver import is_non_retail_source_url
 from argos.providers.registry import get_provider, list_providers
 from argos.scheduler import effective_interval_minutes
+from argos.specs import (
+    HARD_REJECT_REASON_PREFIXES as _HARD_REJECT_PREFIXES,
+    SUPPRESSED_LISTING_STATES as _SUPPRESSED_STATES,
+    compute_listing_viability,
+    normalize_structured_spec,
+)
 
 _SECONDHAND_PROVIDERS = {"craigslist", "ebay", "facebook_browser"}
 _RETAIL_PROVIDERS = {"universal_retail", "woot", "slickdeals", "bestbuy_browser", "costco_browser"}
-_SUPPRESSED_STATES = {
-    "quiesced_price",
-    "quiesced_wrong_item",
-    "quiesced_distance",
-    "quiesced_expired",
-    "quiesced_false_positive",
-    "quiesced_outcompeted",
-    "bought",
-}
 
 
 def _is_listing_suppressed(lst: Listing, now_dt=None) -> bool:
@@ -48,16 +45,6 @@ def _is_listing_suppressed(lst: Listing, now_dt=None) -> bool:
         if lst.snooze_until is None or lst.snooze_until > cur_now:
             return True
     return False
-_HARD_REJECT_PREFIXES = (
-    "missing_price",
-    "placeholder_or_scam_price",
-    "missing_title",
-    "universal_negative:",
-    "negative_keyword:",
-    "missing_required_token",
-    "outside_radius",
-    "ai_rejected:",
-)
 
 
 def _domain_of(url: str) -> str:
@@ -121,7 +108,8 @@ def build_item_companion_view(
     for lst in item.listings:
         if lst.provider not in _RETAIL_PROVIDERS and lst.condition != "new":
             continue
-        if _is_listing_suppressed(lst, now_dt) or lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
+        is_above_target_ref = lst.state == "ignored" and (lst.deal_reason or "").startswith("above_target")
+        if not compute_listing_viability(lst, now_dt) and not is_above_target_ref:
             continue
         if is_non_retail_source_url(lst.url or ""):
             continue
@@ -379,11 +367,8 @@ def build_item_companion_view(
         )
         if not is_secondhand:
             continue
-        if _is_listing_suppressed(lst, now_dt):
-            continue
-        if lst.state == "ignored" and not (lst.deal_reason or "").startswith("above_target:"):
-            continue
-        if lst.deal_reason.startswith(_HARD_REJECT_PREFIXES):
+        is_above_target_ref = lst.state == "ignored" and (lst.deal_reason or "").startswith("above_target:")
+        if not compute_listing_viability(lst, now_dt) and not is_above_target_ref:
             continue
 
         target = item.used_deal_target_usd or item.retail_baseline_usd
@@ -415,6 +400,14 @@ def build_item_companion_view(
                 "deal_score": lst.deal_score,
                 "deal_reason": lst.deal_reason,
                 "state": lst.state,
+                "is_viable": bool(getattr(lst, "is_viable", True)),
+                "verification_status": getattr(lst, "verification_status", "unverified") or "unverified",
+                "last_verified_at": (
+                    lst.last_verified_at.isoformat()
+                    if getattr(lst, "last_verified_at", None)
+                    else None
+                ),
+                "score_breakdown": dict(getattr(lst, "score_breakdown", None) or {}),
                 "meets_target": meets_target,
                 "pct_vs_baseline": _pct_off(lst.landed_cost_usd, item.retail_baseline_usd),
                 "last_seen_at": lst.last_seen_at.isoformat() if lst.last_seen_at else None,
@@ -566,6 +559,14 @@ def build_item_companion_view(
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
+        "structured_spec": normalize_structured_spec(
+            getattr(item, "structured_spec", None),
+            name=item.name,
+            category=item.category,
+            negative_keywords=list(item.negative_keywords or []),
+        ),
+        "north_america_only": bool(getattr(item, "north_america_only", True)),
+        "max_active_deals": int(getattr(item, "max_active_deals", 5) or 5),
         "shared_viewer_ids": sorted(
             s.viewer_user_id for s in (getattr(item, "item_shares", None) or [])
         ),

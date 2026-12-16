@@ -33,10 +33,10 @@ export function DealFeedbackStrip({ listingId, compact = false, onFeedback }: De
       </HintButton>
       <HintButton
         className="btn btn-sm"
-        hint="Remove this listing because it is sold, out of stock, or a dead 404 link."
+        hint="Remove this listing immediately because it is sold, out of stock, or a dead 404 link."
         onClick={() => void onFeedback(listingId, "expired")}
       >
-        Expired / Sold
+        Dead Link
       </HintButton>
       {!compact ? (
         <>

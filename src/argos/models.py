@@ -193,6 +193,7 @@ class WatchItem(Base):
     wishlist_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     pinned_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
     variant_specs: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    structured_spec: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     # Only accept marketplace listings located in the US, Canada, or Mexico (eBay itemLocation).
     north_america_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Keep at most N active/notified deals per watch (0 = unlimited); weaker deals are quiesced_outcompeted.
@@ -320,6 +321,12 @@ class Listing(Base):
     deal_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
     state: Mapped[str] = mapped_column(String(32), default="new", nullable=False, index=True)
+    is_viable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    last_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), default="unverified", nullable=False
+    )
+    score_breakdown: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     last_notified_price_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     snooze_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     telegram_message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -423,3 +430,50 @@ class HermesActivity(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+
+class SpecCache(Base):
+    """Cached structured product specs and baseline research for recurring watch queries."""
+
+    __tablename__ = "spec_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cache_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    normalized_query: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(100), default="general", nullable=False)
+    structured_spec: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    retail_baseline_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trusted_retailers: Mapped[List[Dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    active_providers: Mapped[List[str]] = mapped_column(JSON, default=list, nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class JobQueue(Base):
+    """Postgres-backed persistent job queue for split HTTP, Browser, and AI workers."""
+
+    __tablename__ = "job_queue"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    queue: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    job_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    watch_item_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("watch_items.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    payload: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    worker_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    run_after: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

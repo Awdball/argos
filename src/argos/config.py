@@ -81,8 +81,10 @@ class Settings(BaseSettings):
     pushover_app_token: str = ""
     invite_autoprune_days: int = 14
     enable_scheduler: bool = True
+    enable_queue_dispatch: bool = False
     scheduler_tick_seconds: int = 60
     research_poll_seconds: float = 3.0
+    worker_poll_seconds: float = 2.0
     log_level: str = "INFO"
 
 

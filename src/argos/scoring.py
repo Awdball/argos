@@ -81,6 +81,7 @@ class EvaluationResult:
     matched_bundle: bool = False
     matched_bundle_names: List[str] = field(default_factory=list)
     effective_target_usd: Optional[float] = None
+    score_breakdown: dict = field(default_factory=dict)
 
 
 def _contains_term(haystack: str, term: str) -> bool:
@@ -528,6 +529,21 @@ def evaluate_listing(
         v_ok, v_reason = matches_variant_specs(hay, getattr(item, "variant_specs", None))
         if not v_ok:
             return EvaluationResult(False, landed, 0.0, v_reason)
+
+        spec = getattr(item, "structured_spec", None)
+        if isinstance(spec, dict) and spec:
+            for ex in spec.get("excludes") or []:
+                ex_s = str(ex or "").strip()
+                if ex_s and _contains_term(hay, ex_s):
+                    return EvaluationResult(False, landed, 0.0, f"negative_keyword:{ex_s}")
+            if str(spec.get("condition_floor") or "").lower() == "new":
+                cond_lc = (raw.condition or "").strip().lower()
+                if cond_lc in ("used", "pre-owned", "for parts", "refurbished"):
+                    return EvaluationResult(False, landed, 0.0, f"condition_below_floor:{cond_lc}")
+            if spec.get("must_be_genuine") and spec.get("brand"):
+                brand_lc = str(spec["brand"]).strip().lower()
+                if brand_lc and brand_lc not in hay:
+                    return EvaluationResult(False, landed, 0.0, f"non_genuine_or_clone:missing_{brand_lc}")
     else:
         hay = f"{title} {raw.description or ''}".lower()
 
@@ -624,6 +640,14 @@ def evaluate_listing(
     if raw.distance_miles is not None:
         reason_parts.append(f"{raw.distance_miles:.1f} mi away")
 
+    breakdown = {
+        "reasons": reason_parts,
+        "spec_note": spec_note or "",
+        "spec_delta": spec_delta,
+        "effective_target_usd": effective_target,
+        "landed_cost_usd": landed,
+    }
+
     return EvaluationResult(
         True,
         landed,
@@ -632,6 +656,7 @@ def evaluate_listing(
         matched_bundle=matched_bundle,
         matched_bundle_names=matched_bundle_names,
         effective_target_usd=effective_target,
+        score_breakdown=breakdown,
     )
 
 

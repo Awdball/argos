@@ -254,6 +254,7 @@ class WatchPatchRequest(BaseModel):
     wishlist_notes: Optional[str] = None
     pinned_url: Optional[str] = None
     variant_specs: Optional[Dict[str, Any]] = None
+    structured_spec: Optional[Dict[str, Any]] = None
     north_america_only: Optional[bool] = None
     max_active_deals: Optional[int] = Field(default=None, ge=0, le=50)
     shared_viewer_ids: Optional[List[int]] = None
@@ -356,6 +357,7 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
+        "structured_spec": dict(getattr(item, "structured_spec", None) or {}),
         "north_america_only": bool(getattr(item, "north_america_only", True)),
         "max_active_deals": int(getattr(item, "max_active_deals", 5) or 0),
         "shared_viewer_ids": sorted(
@@ -727,12 +729,17 @@ def create_app(
                 )
                 or 0
             )
+            from argos.job_queue import get_queue_stats
+
+            queue_stats = get_queue_stats(session)
         return {
             "status": "ok",
             "version": __version__,
             "role": cfg.argos_role,
             "providers_configured": configured_count,
             "active_watches": int(active_watches),
+            "queued_research": int(queued_research),
+            "queue_stats": queue_stats,
             "queued_research": int(queued_research),
         }
 
@@ -1727,6 +1734,15 @@ def create_app(
                 if vis not in VALID_WISHLIST_VISIBILITIES:
                     raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
                 updates["wishlist_visibility"] = vis
+            if "structured_spec" in updates:
+                from argos.specs import normalize_structured_spec
+
+                updates["structured_spec"] = normalize_structured_spec(
+                    updates["structured_spec"],
+                    name=str(updates.get("name") or item.name),
+                    category=item.category,
+                    negative_keywords=list(updates.get("negative_keywords") or item.negative_keywords or []),
+                )
             for field, val in updates.items():
                 setattr(item, field, val)
             if viewer_ids is not None:
