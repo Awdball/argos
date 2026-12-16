@@ -258,3 +258,21 @@ async def test_gpu_aware_ai_fallback_on_error(temp_db):
         res_long = await chat_json("sys", "x" * 50000, temp_db)
         assert res_long == {"ok": True}
         assert calls == ["google-gemini"]
+
+
+def test_schema_migrations_add_listing_and_spec_columns(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+    from argos.db import ensure_schema_migrations
+
+    eng = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    with eng.begin() as conn:
+        conn.execute(text("CREATE TABLE watch_items (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(text("CREATE TABLE listings (id INTEGER PRIMARY KEY, watch_item_id INTEGER)"))
+    ensure_schema_migrations(eng)
+    insp = inspect(eng)
+    wcols = {c["name"] for c in insp.get_columns("watch_items")}
+    lcols = {c["name"] for c in insp.get_columns("listings")}
+    assert "structured_spec" in wcols
+    assert "is_viable" in lcols
+    assert "verification_status" in lcols
+    assert "score_breakdown" in lcols

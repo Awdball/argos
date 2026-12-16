@@ -48,6 +48,7 @@ def ensure_schema_migrations(engine: Engine) -> None:
     cols = {col["name"] for col in inspector.get_columns("watch_items")}
     binary_type = "BYTEA" if engine.dialect.name == "postgresql" else "BLOB"
     bool_false = "FALSE" if engine.dialect.name == "postgresql" else "0"
+    bool_true = "TRUE" if engine.dialect.name == "postgresql" else "1"
     statements = []
 
     if "image_url" not in cols:
@@ -111,7 +112,6 @@ def ensure_schema_migrations(engine: Engine) -> None:
                 f"ALTER TABLE listings ADD COLUMN score_breakdown {json_type} NOT NULL DEFAULT '{{}}'"
             )
 
-    bool_true = "TRUE" if engine.dialect.name == "postgresql" else "1"
     if "north_america_only" not in cols:
         statements.append(
             f"ALTER TABLE watch_items ADD COLUMN north_america_only BOOLEAN NOT NULL DEFAULT {bool_true}"
