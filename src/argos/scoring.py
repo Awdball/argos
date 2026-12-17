@@ -284,6 +284,96 @@ _CLONE_PHRASE_RE = re.compile(
 )
 
 
+_COMPOUND_MODEL_MODIFIER_RE = re.compile(
+    r"\b([a-z0-9]{2,14})\s+(pro|ultra|max|oled|slim|mini|lite|ti|super|xtx|xt)\b"
+)
+_COMPOUND_SKIP_BASES = frozenset(
+    {"for", "with", "and", "the", "new", "used", "best", "any", "real", "or", "in", "on", "to"}
+)
+_COMPOUND_BASE_ALIASES = {
+    "ps5": ("ps5", "playstation 5", "playstation5"),
+    "ps4": ("ps4", "playstation 4", "playstation4"),
+}
+_HARDWARE_DEVICE_RE = re.compile(
+    r"\b(?:ps5|playstation\s*5|ps4|xbox\s*series|nintendo\s*switch|switch\s*(?:2|oled)|"
+    r"steam\s*deck|rog\s*ally|quest\s*3|mac\s*mini|macbook|ipad|iphone|rtx\s*\d{4}|console)\b"
+)
+_MEDIA_WANTS_RE = re.compile(
+    r"\b(?:game|edition|disc|cartridge|dlc|code|steelbook|controller|headset|case|stand|cover)\b"
+)
+_MEDIA_SOFTWARE_REJECT_TERMS = (
+    "region free",
+    "ntsc",
+    "pal",
+    "esrb",
+    "pegi",
+    "cero",
+    "steelbook",
+    "collector's edition",
+    "collectors edition",
+    "deluxe edition",
+    "standard edition",
+    "ultimate edition",
+    "game of the year",
+    "goty",
+    "disc only",
+    "cartridge only",
+    "game only",
+    "digital code",
+    "download code",
+    "redeem code",
+    "season pass",
+    "expansion pass",
+    "video game",
+    "ps5 game",
+    "ps4 game",
+    "xbox game",
+    "switch game",
+    "sealed game",
+    "carrying case",
+    "travel case",
+    "dust cover",
+    "faceplate",
+    "controller grip",
+    "thumbstick",
+    "charging station",
+    "charging dock",
+    "vertical stand",
+    "cooling stand",
+    "screen protector",
+    "tempered glass",
+)
+
+
+def _check_compound_model_phrase_guard(hay: str, item_text_lc: str) -> Optional[str]:
+    """Require adjacent base+tier model phrases (e.g. 'ps5 pro', not 'baseball pro ps5')."""
+    for m in _COMPOUND_MODEL_MODIFIER_RE.finditer(item_text_lc):
+        base, mod = m.group(1), m.group(2)
+        if base in _COMPOUND_SKIP_BASES:
+            continue
+        aliases = _COMPOUND_BASE_ALIASES.get(base, (base,))
+        matched = any(
+            re.search(rf"\b{re.escape(alias)}[-\s]*{re.escape(mod)}\b", hay)
+            for alias in aliases
+        )
+        if not matched:
+            return f"missing_compound_model:{base} {mod}"
+    return None
+
+
+def _check_hardware_vs_media_guard(title_lc: str, hay: str, item_text_lc: str) -> Optional[str]:
+    """Reject video games, software, codes, and device accessories when a hardware device is wanted."""
+    if not _HARDWARE_DEVICE_RE.search(item_text_lc):
+        return None
+    if _MEDIA_WANTS_RE.search(item_text_lc):
+        return None
+    check_text = title_lc or hay
+    for term in _MEDIA_SOFTWARE_REJECT_TERMS:
+        if term not in item_text_lc and _contains_term(check_text, term):
+            return f"media_or_game_not_hardware:{term}"
+    return None
+
+
 def _check_authenticity_guards(hay: str, item_text_lc: str) -> Optional[str]:
     """Reject non-genuine clones, 'style' replicas, and 'for <brand>' knock-offs."""
     wants_clone = any(
@@ -519,6 +609,14 @@ def evaluate_listing(
         if auth_err:
             return EvaluationResult(False, landed, 0.0, auth_err)
 
+        cmp_err = _check_compound_model_phrase_guard(hay, item_text_lc)
+        if cmp_err:
+            return EvaluationResult(False, landed, 0.0, cmp_err)
+
+        hw_err = _check_hardware_vs_media_guard(title.lower(), hay, item_text_lc)
+        if hw_err:
+            return EvaluationResult(False, landed, 0.0, hw_err)
+
         for neg in item.negative_keywords or []:
             if _contains_term(hay, str(neg)):
                 return EvaluationResult(False, landed, 0.0, f"negative_keyword:{neg}")
@@ -673,6 +771,7 @@ async def vet_deal_with_ai(
         "You verify marketplace/retail deal matches. Reply ONLY with JSON: "
         '{"is_match": true|false, "note": "concise 1-sentence reason"}. '
         "Reject non-genuine knock-offs, clones, 'style' replicas, 'for <brand>' / 'compatible with <brand>' aftermarket copies when a specific brand is requested, "
+        "video games/software/DLC/digital codes/media when a console or hardware device is wanted (e.g. a PS5 game with 'Pro' in the title is NOT a PS5 Pro console), "
         "accessories-only, manuals, wrong CPU/GPU/SoC architectures (e.g. x86 AMD Ryzen or Intel when NVIDIA RTX Spark/N1X/ARM is wanted), wrong memory/storage tiers, wrong vehicle/model variants, or marketing overview/review pages."
     )
     is_steep_outlier = bool(

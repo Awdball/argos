@@ -37,6 +37,13 @@ HARD_REJECT_REASON_PREFIXES = (
     "wrong_capacity",
     "wrong_kit_geometry",
     "non_genuine_or_clone",
+    "non_genuine_for_brand:",
+    "non_genuine_style:",
+    "accessory_or_part:",
+    "server_or_ecc_memory:",
+    "missing_compound_model:",
+    "media_or_game_not_hardware:",
+    "condition_below_floor:",
 )
 
 SPEC_CACHE_TTL_DAYS = 30

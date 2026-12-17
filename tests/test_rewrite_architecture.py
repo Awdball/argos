@@ -276,3 +276,58 @@ def test_schema_migrations_add_listing_and_spec_columns(tmp_path):
     assert "is_viable" in lcols
     assert "verification_status" in lcols
     assert "score_breakdown" in lcols
+
+
+def test_compound_model_and_hardware_vs_media_guards(temp_db):
+    ps5_pro = WatchItem(
+        name="Sony PlayStation 5 Pro",
+        raw_request="PS5 Pro",
+        category="electronics",
+        retail_baseline_usd=699.99,
+        new_deal_target_usd=649.0,
+        used_deal_target_usd=550.0,
+        required_tokens=["ps5|playstation 5", "pro"],
+    )
+    baseball = RawListing(
+        provider="ebay",
+        external_id="bb1",
+        url="https://ebay.com/itm/bb1",
+        title="Professional Baseball Spirits 2026 Pro PS5 sealed region free",
+        price_usd=220.0,
+        shipping_usd=0.0,
+        condition="new",
+    )
+    ev_bb = evaluate_listing(baseball, ps5_pro, temp_db)
+    assert not ev_bb.passed
+    assert ev_bb.reason.startswith("missing_compound_model:") or ev_bb.reason.startswith("media_or_game_not_hardware:")
+
+    console_ok = RawListing(
+        provider="ebay",
+        external_id="ps5p1",
+        url="https://ebay.com/itm/ps5p1",
+        title="Sony PlayStation 5 Pro 2TB Console - Sealed",
+        price_usd=620.0,
+        shipping_usd=0.0,
+        condition="new",
+    )
+    ev_ok = evaluate_listing(console_ok, ps5_pro, temp_db)
+    assert ev_ok.passed
+
+    game_watch = WatchItem(
+        name="Elden Ring PS5 Game",
+        raw_request="Elden Ring PS5 Game",
+        category="gaming",
+        retail_baseline_usd=59.99,
+        new_deal_target_usd=35.0,
+    )
+    game_listing = RawListing(
+        provider="ebay",
+        external_id="er1",
+        url="https://ebay.com/itm/er1",
+        title="Elden Ring PS5 Region Free Sealed",
+        price_usd=29.0,
+        shipping_usd=0.0,
+        condition="new",
+    )
+    ev_game = evaluate_listing(game_listing, game_watch, temp_db)
+    assert ev_game.passed
