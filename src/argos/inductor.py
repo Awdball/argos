@@ -36,13 +36,36 @@ _COVERED_DOMAINS = {
     "facebook.com",
 }
 
-DEFAULT_RETAILERS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {}
+DEFAULT_RETAILERS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
+    "toys": [
+        {"name": "Target", "domain": "target.com", "notes": "Major toy & LEGO retailer.", "uncommon": False},
+        {"name": "Walmart", "domain": "walmart.com", "notes": "Major toy & LEGO retailer.", "uncommon": False},
+        {"name": "Amazon", "domain": "amazon.com", "notes": "Major online toy retailer.", "uncommon": False},
+    ],
+    "general": [
+        {"name": "Target", "domain": "target.com", "notes": "Core national retailer.", "uncommon": False},
+        {"name": "Walmart", "domain": "walmart.com", "notes": "Core national retailer.", "uncommon": False},
+        {"name": "Amazon", "domain": "amazon.com", "notes": "Core online retailer.", "uncommon": False},
+    ],
+    "electronics": [
+        {"name": "Best Buy", "domain": "bestbuy.com", "notes": "Major electronics retailer.", "uncommon": False},
+        {"name": "Target", "domain": "target.com", "notes": "Major consumer electronics retailer.", "uncommon": False},
+        {"name": "Walmart", "domain": "walmart.com", "notes": "Major consumer electronics retailer.", "uncommon": False},
+        {"name": "Amazon", "domain": "amazon.com", "notes": "Major online electronics retailer.", "uncommon": False},
+    ],
+    "gaming": [
+        {"name": "Best Buy", "domain": "bestbuy.com", "notes": "Major gaming retailer.", "uncommon": False},
+        {"name": "Target", "domain": "target.com", "notes": "Major gaming & toy retailer.", "uncommon": False},
+        {"name": "Walmart", "domain": "walmart.com", "notes": "Major gaming retailer.", "uncommon": False},
+        {"name": "Amazon", "domain": "amazon.com", "notes": "Major online gaming retailer.", "uncommon": False},
+    ],
+}
 
 
 def _merge_default_retailers(
-    trusted_retailers: List[Any], category: str
+    trusted_retailers: List[Any], category: str, item_text: str = ""
 ) -> List[Dict[str, Any]]:
-    """Ensure curated category retailer targets (e.g., acehardware.com) are included."""
+    """Ensure curated category retailer targets (e.g., target.com, lego.com) are included."""
     merged: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for tr in trusted_retailers:
@@ -53,6 +76,14 @@ def _merge_default_retailers(
             continue
         seen.add(dom)
         merged.append({**tr, "domain": dom})
+
+    text_lc = (item_text or "").lower()
+    if "lego" in text_lc and "lego.com" not in seen:
+        seen.add("lego.com")
+        merged.append({"name": "LEGO", "domain": "lego.com", "notes": "Official LEGO store.", "uncommon": False})
+    if any(k in text_lc for k in ("lego", "toy", "nerf", "barbie", "hot wheels", "pokemon")) and "target.com" not in seen:
+        seen.add("target.com")
+        merged.append({"name": "Target", "domain": "target.com", "notes": "Major toy & LEGO retailer.", "uncommon": False})
 
     for default_tr in DEFAULT_RETAILERS_BY_CATEGORY.get(category.lower(), []):
         dom = default_tr["domain"]
@@ -863,12 +894,11 @@ async def induct_item(
     radius = int(plan.get("radius_miles") or recommended_radius_miles(retail_baseline, settings))
 
     category = str(plan.get("category") or "general")[:100]
+    item_name = str(plan.get("name") or raw_request)[:255]
     trusted_retailers = plan.get("trusted_retailers") or []
     if not isinstance(trusted_retailers, list):
         trusted_retailers = []
-    trusted_retailers = _merge_default_retailers(trusted_retailers, category)
-
-    item_name = str(plan.get("name") or raw_request)[:255]
+    trusted_retailers = _merge_default_retailers(trusted_retailers, category, f"{item_name} {raw_request}")
     resolved_providers = plan.get("active_providers") or select_providers_for_item(
         category=category,
         item_text=f"{item_name} {raw_request}",
@@ -971,7 +1001,7 @@ async def induct_item(
         session.flush()
         save_spec_cache(session, item)
 
-        # Store observed benchmarks from research + local Craigslist probe (excluding forums/discussion URLs).
+        # Store observed benchmarks from research + local Craigslist probe (excluding forums/discussion/classifieds URLs and outlier prices).
         for hit in retail_hits[:5]:
             hit_url = str(hit.get("url") or "")
             if is_non_retail_source_url(hit_url):
@@ -979,6 +1009,8 @@ async def induct_item(
             for p in _extract_prices_from_text(
                 f"{hit.get('title', '')} {hit.get('snippet', '')}"
             )[:1]:
+                if retail_baseline and retail_baseline > 0 and (p < retail_baseline * 0.25 or p > retail_baseline * 3.0):
+                    continue
                 session.add(
                     PriceBenchmark(
                         watch_item_id=item.id,
@@ -1075,7 +1107,7 @@ async def reinduct_item(
     trusted_candidates, _ = await _stage4_discover_sector_retailers(
         canonical_name, part_number, sector, retail_hits, eff_settings
     )
-    trusted_retailers = _merge_default_retailers(trusted_candidates, sector)
+    trusted_retailers = _merge_default_retailers(trusted_candidates, sector, f"{canonical_name} {raw_req}")
 
     has_real_evidence = bool(plan.get("_has_real_evidence"))
     filtered_prices = plan.get("_filtered_prices") or []

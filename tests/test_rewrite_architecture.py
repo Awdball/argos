@@ -340,3 +340,20 @@ def test_fallback_research_plan_never_invents_300_baseline():
     assert plan["retail_baseline_usd"] is None
     assert plan["new_deal_target_usd"] is None
     assert plan["used_deal_target_usd"] is None
+
+
+def test_retailer_domain_and_benchmark_outlier_guards():
+    from argos.companion import _is_valid_benchmark_price
+    from argos.inductor import _merge_default_retailers
+    from argos.providers.link_resolver import is_non_retail_source_url
+
+    assert is_non_retail_source_url("https://www.autotrader.com/cars-for-sale/lexus/gs-350/f-sport") is True
+    assert is_non_retail_source_url("https://www.cars.com/vehicledetail/123") is True
+    assert is_non_retail_source_url("https://www.target.com/p/lego/-/A-123") is False
+
+    assert _is_valid_benchmark_price(32897.0, 199.99) is False
+    assert _is_valid_benchmark_price(179.99, 199.99) is True
+
+    merged = _merge_default_retailers([], "general", "LEGO Icons Back to the Future Time Machine 10300")
+    domains = {r["domain"] for r in merged}
+    assert {"target.com", "walmart.com", "amazon.com", "lego.com"}.issubset(domains)

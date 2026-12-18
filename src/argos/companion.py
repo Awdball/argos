@@ -66,6 +66,8 @@ def _is_valid_benchmark_price(price: float, baseline: Optional[float]) -> bool:
         return False
     if baseline and baseline >= 50.0 and price < baseline * 0.25:
         return False
+    if baseline and baseline > 0 and price > baseline * 3.0:
+        return False
     return True
 
 
