@@ -46,7 +46,7 @@ AI_ENDPOINT_PRESETS: List[Dict[str, Any]] = [
         "preset_id": "google-gemini",
         "name": "Google Gemini (OpenAI Compat)",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-3-flash-preview",
+        "model": "gemini-3.5-flash-lite",
         "api_format": "openai",
         "requires_api_key": True,
     },
