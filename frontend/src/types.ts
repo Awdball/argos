@@ -138,6 +138,8 @@ export interface GiftListSummary {
   public_token: string;
   allow_claim: boolean;
   is_unified?: boolean;
+  is_owner?: boolean;
+  collaborator_user_ids?: number[];
   share_url: string;
   item_count?: number;
   items?: WatchItemView[];

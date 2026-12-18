@@ -161,3 +161,91 @@ def test_unified_and_multi_recipient_gift_lists(client):
         uni_payload = next(g for g in wl["gift_lists"] if g["id"] == unified["id"])
         assert {i["id"] for i in uni_payload["items"]} == {eid, bid}
 
+
+def test_gift_list_collaborator_spouse_access(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'test_collab.db'}"
+    cfg = Settings(
+        database_url=db_url,
+        argos_require_auth=True,
+        cf_wishlist_worker_url="https://argos-wishlists.awdball.workers.dev",
+    )
+    init_db(db_url)
+    with get_session() as session:
+        owner = session.query(User).first()
+        wife = User(
+            username="wife",
+            display_name="Wife",
+            password_hash="",
+            api_token="argos_wife_token_123",
+            is_admin=False,
+        )
+        stranger = User(
+            username="stranger",
+            display_name="Stranger",
+            password_hash="",
+            api_token="argos_stranger_token_456",
+            is_admin=False,
+        )
+        session.add_all([wife, stranger])
+        session.flush()
+        owner_hdr = {"Authorization": f"Bearer {owner.api_token}"}
+        wife_hdr = {"Authorization": f"Bearer {wife.api_token}"}
+        stranger_hdr = {"Authorization": f"Bearer {stranger.api_token}"}
+        wife_id = wife.id
+
+        wife_watch = WatchItem(
+            user_id=wife.id,
+            name="Kids Headphones",
+            raw_request="Kids Headphones",
+            status="active",
+        )
+        session.add(wife_watch)
+        session.flush()
+        wife_watch_id = wife_watch.id
+
+    app = create_app(settings=cfg, enable_background=False)
+    with TestClient(app) as tc:
+        gl = tc.post(
+            "/api/gift-lists",
+            headers=owner_hdr,
+            json={"name": "Ethan", "recipient_name": "Ethan"},
+        ).json()
+
+        # Stranger cannot see it
+        assert tc.get("/api/gift-lists", headers=stranger_hdr).json() == []
+
+        # Owner grants Wife co-manager access
+        patched = tc.patch(
+            f"/api/gift-lists/{gl['id']}",
+            headers=owner_hdr,
+            json={"collaborator_user_ids": [wife_id]},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["collaborator_user_ids"] == [wife_id]
+
+        # Wife now sees the list with is_owner=False and can flag her watch onto Ethan's list
+        wife_lists = tc.get("/api/gift-lists", headers=wife_hdr).json()
+        assert len(wife_lists) == 1
+        assert wife_lists[0]["is_owner"] is False
+
+        assign = tc.patch(
+            f"/api/items/{wife_watch_id}",
+            headers=wife_hdr,
+            json={"gift_list_ids": [gl["id"]]},
+        )
+        assert assign.status_code == 200
+        assert assign.json()["gift_list_ids"] == [gl["id"]]
+
+        # Wife sees the item under her Gift Lists tab
+        wife_wl = tc.get("/api/wishlists", headers=wife_hdr).json()
+        assert len(wife_wl["gift_lists"]) == 1
+        assert [i["id"] for i in wife_wl["gift_lists"][0]["items"]] == [wife_watch_id]
+
+        # Stranger still cannot assign to Ethan's list
+        bad_assign = tc.patch(
+            f"/api/items/{wife_watch_id}",
+            headers=stranger_hdr,
+            json={"gift_list_ids": [gl["id"]]},
+        )
+        assert bad_assign.status_code in (400, 403)
+

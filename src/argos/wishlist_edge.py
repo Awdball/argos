@@ -270,10 +270,7 @@ def build_gift_list_snapshot(session: Session, gift_list: GiftList) -> Dict[str,
     is_unified = bool(getattr(gift_list, "is_unified", False))
     stmt = (
         select(WatchItem)
-        .where(
-            WatchItem.user_id == gift_list.owner_user_id,
-            WatchItem.status != "archived",
-        )
+        .where(WatchItem.status != "archived")
         .options(
             selectinload(WatchItem.benchmarks),
             selectinload(WatchItem.listings),
@@ -284,8 +281,16 @@ def build_gift_list_snapshot(session: Session, gift_list: GiftList) -> Dict[str,
         .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
     )
     if is_unified:
+        owner_list_ids = list(
+            session.scalars(
+                select(GiftList.id).where(GiftList.owner_user_id == gift_list.owner_user_id)
+            ).all()
+        )
         stmt = stmt.where(
-            WatchItem.gift_list_id.is_not(None) | WatchItem.gift_list_memberships.any()
+            WatchItem.gift_list_id.in_(owner_list_ids)
+            | WatchItem.gift_list_memberships.any(
+                WatchItemGiftList.gift_list_id.in_(owner_list_ids)
+            )
         )
     else:
         stmt = stmt.where(

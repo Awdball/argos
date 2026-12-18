@@ -257,6 +257,29 @@ class GiftList(Base):
     memberships: Mapped[List["WatchItemGiftList"]] = relationship(
         back_populates="gift_list", cascade="all, delete-orphan"
     )
+    collaborators: Mapped[List["GiftListCollaborator"]] = relationship(
+        back_populates="gift_list", cascade="all, delete-orphan"
+    )
+
+
+class GiftListCollaborator(Base):
+    """Co-manager grant allowing another user (e.g. spouse) to view and manage a GiftList."""
+
+    __tablename__ = "gift_list_collaborators"
+    __table_args__ = (
+        UniqueConstraint("gift_list_id", "user_id", name="uq_gift_list_collaborator"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    gift_list_id: Mapped[int] = mapped_column(
+        ForeignKey("gift_lists.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    gift_list: Mapped[GiftList] = relationship(back_populates="collaborators")
 
 
 class WatchItemGiftList(Base):

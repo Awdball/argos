@@ -16,6 +16,7 @@ from argos.auth import (
 from argos.models import (
     ApiUsageLog,
     GiftList,
+    GiftListCollaborator,
     HermesActivity,
     Listing,
     ProviderGap,
@@ -738,9 +739,16 @@ def build_dashboard_payload(
         }
         for u in users
     ]
-    gl_stmt = select(GiftList).order_by(GiftList.name.asc(), GiftList.id.asc())
+    gl_stmt = (
+        select(GiftList)
+        .options(selectinload(GiftList.collaborators))
+        .order_by(GiftList.name.asc(), GiftList.id.asc())
+    )
     if user_id is not None:
-        gl_stmt = gl_stmt.where(GiftList.owner_user_id == user_id)
+        gl_stmt = gl_stmt.where(
+            (GiftList.owner_user_id == user_id)
+            | GiftList.collaborators.any(GiftListCollaborator.user_id == user_id)
+        )
     gift_lists_rows = session.scalars(gl_stmt).all()
     worker_base = (settings.cf_wishlist_worker_url or "").strip().rstrip("/")
     gift_lists = [
@@ -751,6 +759,10 @@ def build_dashboard_payload(
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
             "is_unified": bool(getattr(gl, "is_unified", False)),
+            "is_owner": user_id is None or gl.owner_user_id == user_id,
+            "collaborator_user_ids": sorted(
+                c.user_id for c in (getattr(gl, "collaborators", None) or [])
+            ),
             "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
             "item_count": (
                 sum(1 for i in enriched_items if (i.get("gift_list_ids") or []))
@@ -865,18 +877,40 @@ def build_wishlist_payload(
     unified_gift_items: List[Dict[str, Any]] = []
     circle_cache: Dict[int, set[int]] = {}
 
+    accessible_gl_rows = (
+        session.scalars(
+            select(GiftList)
+            .where(
+                (GiftList.owner_user_id == viewer_user_id)
+                | GiftList.collaborators.any(GiftListCollaborator.user_id == viewer_user_id)
+            )
+            .options(selectinload(GiftList.collaborators))
+            .order_by(GiftList.name.asc(), GiftList.id.asc())
+        ).all()
+        if viewer_user_id is not None
+        else []
+    )
+    accessible_gl_ids = {gl.id for gl in accessible_gl_rows}
+    accessible_owner_ids = {gl.owner_user_id for gl in accessible_gl_rows}
+
     for it in items:
         item_gl_ids = sorted(
             {m.gift_list_id for m in (getattr(it, "gift_list_memberships", None) or [])}
             | ({it.gift_list_id} if it.gift_list_id is not None else set())
         )
         if item_gl_ids:
-            # Secret gift list items stay isolated from personal & circle wishlists.
-            if viewer_user_id is not None and it.user_id == viewer_user_id:
+            # Secret gift list items stay isolated from personal & circle wishlists,
+            # but are visible to the item owner and any co-manager on those gift lists.
+            can_manage_gift = viewer_user_id is not None and (
+                it.user_id == viewer_user_id or any(gid in accessible_gl_ids for gid in item_gl_ids)
+            )
+            if can_manage_gift:
                 view = build_item_companion_view(it, gap_map, settings)
-                unified_gift_items.append(view)
+                if it.user_id in accessible_owner_ids or it.user_id == viewer_user_id:
+                    unified_gift_items.append(view)
                 for gid in item_gl_ids:
-                    gift_items_by_list.setdefault(gid, []).append(view)
+                    if gid in accessible_gl_ids:
+                        gift_items_by_list.setdefault(gid, []).append(view)
             continue
         if viewer_user_id is not None and it.user_id == viewer_user_id:
             # Strict anti-spoiler invariant: never attach claim info to owner items.
@@ -919,14 +953,20 @@ def build_wishlist_payload(
     worker_base = (settings.cf_wishlist_worker_url or "").strip().rstrip("/")
     gift_lists_out: List[Dict[str, Any]] = []
     if viewer_user_id is not None:
-        gl_rows = session.scalars(
-            select(GiftList)
-            .where(GiftList.owner_user_id == viewer_user_id)
-            .order_by(GiftList.name.asc(), GiftList.id.asc())
-        ).all()
-        for gl in gl_rows:
+        for gl in accessible_gl_rows:
             is_uni = bool(getattr(gl, "is_unified", False))
-            gl_items = unified_gift_items if is_uni else gift_items_by_list.get(gl.id, [])
+            gl_items = (
+                [
+                    v
+                    for v in unified_gift_items
+                    if any(
+                        gid in {g.id for g in accessible_gl_rows if g.owner_user_id == gl.owner_user_id}
+                        for gid in (v.get("gift_list_ids") or [])
+                    )
+                ]
+                if is_uni
+                else gift_items_by_list.get(gl.id, [])
+            )
             gift_lists_out.append(
                 {
                     "id": gl.id,
@@ -935,6 +975,10 @@ def build_wishlist_payload(
                     "public_token": gl.public_token,
                     "allow_claim": bool(gl.allow_claim),
                     "is_unified": is_uni,
+                    "is_owner": gl.owner_user_id == viewer_user_id,
+                    "collaborator_user_ids": sorted(
+                        c.user_id for c in (getattr(gl, "collaborators", None) or [])
+                    ),
                     "share_url": (
                         f"{worker_base}/?s={gl.public_token}"
                         if (worker_base and gl.public_token)

@@ -112,7 +112,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
 
   async function updateGiftList(
     gl: GiftListSummary,
-    patch: { allow_claim?: boolean; regenerate_token?: boolean }
+    patch: { allow_claim?: boolean; regenerate_token?: boolean; collaborator_user_ids?: number[] }
   ) {
     try {
       await apiJson(`/api/gift-lists/${gl.id}`, {
@@ -630,6 +630,11 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                       <span className="badge badge-gift">
                         {gl.is_unified ? `Unified (${gl.recipient_name})` : `For ${gl.recipient_name}`}
                       </span>
+                      {gl.is_owner === false ? (
+                        <span className="badge" style={{ marginLeft: "0.35rem" }}>
+                          Co-managed
+                        </span>
+                      ) : null}
                     </h3>
                     <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
                       {(gl.items || []).length} item{(gl.items || []).length === 1 ? "" : "s"}
@@ -673,15 +678,41 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                     >
                       New Link
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void removeGiftList(gl)}
-                    >
-                      Delete
-                    </button>
+                    {gl.is_owner !== false ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void removeGiftList(gl)}
+                      >
+                        Delete
+                      </button>
+                    ) : null}
                   </div>
                 </div>
+                {gl.is_owner !== false && (data?.shareable_users?.length || 0) > 0 ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem", alignItems: "center", marginTop: "0.55rem", fontSize: "0.84rem" }}>
+                    <span style={{ color: "var(--text-muted)" }}>Co-managers:</span>
+                    {(data?.shareable_users || []).map((u) => {
+                      const curCollabs = gl.collaborator_user_ids || [];
+                      const isCollab = curCollabs.includes(u.id);
+                      return (
+                        <label key={u.id} className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={isCollab}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...curCollabs, u.id]))
+                                : curCollabs.filter((id) => id !== u.id);
+                              void updateGiftList(gl, { collaborator_user_ids: next });
+                            }}
+                          />
+                          {u.display_name || u.username}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 {gl.share_url ? (
                   <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--text-muted)", wordBreak: "break-all" }}>
                     {gl.share_url}

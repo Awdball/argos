@@ -74,6 +74,7 @@ from argos.inductor import enqueue_item_research, induct_item, reinduct_item, up
 from argos.models import (
     ApiUsageLog,
     GiftList,
+    GiftListCollaborator,
     HermesActivity,
     InviteLink,
     PasswordResetToken,
@@ -288,6 +289,7 @@ class GiftListPatchRequest(BaseModel):
     recipient_name: Optional[str] = None
     allow_claim: Optional[bool] = None
     is_unified: Optional[bool] = None
+    collaborator_user_ids: Optional[List[int]] = None
     regenerate_token: bool = False
 
 
@@ -1778,10 +1780,20 @@ def create_app(
                 new_gl_ids = [int(single_id)] if single_id is not None else []
 
             if new_gl_ids is not None:
+                gl_owner_ids: set[int] = {owner_id} if (owner_id := item.user_id) else set()
+                caller_id = getattr(request.state, "user_id", None)
+                is_admin = bool(getattr(request.state, "is_admin", False))
                 for gid in new_gl_ids:
                     gl = session.get(GiftList, gid)
-                    if not gl or (gl.owner_user_id != item.user_id and not getattr(request.state, "is_admin", False)):
+                    if not gl:
                         raise HTTPException(status_code=400, detail=f"Invalid gift_list_id: {gid}")
+                    collab_ids = {c.user_id for c in (gl.collaborators or [])}
+                    can_use = is_admin or (
+                        caller_id is not None and (gl.owner_user_id == caller_id or caller_id in collab_ids)
+                    ) or (caller_id is None and gl.owner_user_id == item.user_id)
+                    if not can_use:
+                        raise HTTPException(status_code=400, detail=f"Invalid gift_list_id: {gid}")
+                    gl_owner_ids.add(gl.owner_user_id)
                 existing_mems = list(getattr(item, "gift_list_memberships", None) or [])
                 for mem in existing_mems:
                     if mem.gift_list_id not in new_gl_ids:
@@ -1812,14 +1824,21 @@ def create_app(
             item.updated_at = utcnow()
             owner_id = item.user_id
             final_gl_ids = set(new_gl_ids) if new_gl_ids is not None else set(old_gl_ids)
+            sync_owner_ids = set()
+            if owner_id is not None:
+                sync_owner_ids.add(owner_id)
+            for gid in (old_gl_ids | final_gl_ids):
+                g_row = session.get(GiftList, gid)
+                if g_row:
+                    sync_owner_ids.add(g_row.owner_user_id)
             unified_gl_ids = set(
                 session.scalars(
                     select(GiftList.id).where(
-                        GiftList.owner_user_id == owner_id,
+                        GiftList.owner_user_id.in_(sync_owner_ids) if sync_owner_ids else False,
                         GiftList.is_unified.is_(True),
                     )
                 ).all()
-            )
+            ) if sync_owner_ids else set()
             sync_gl_ids = sorted(old_gl_ids | final_gl_ids | unified_gl_ids)
             touches_wishlist = (
                 new_gl_ids is not None
@@ -2252,7 +2271,7 @@ def create_app(
         await _safe_sync_public_wishlist(owner_id)
         return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
 
-    def _serialize_gift_list(gl: GiftList, item_count: int = 0) -> dict:
+    def _serialize_gift_list(gl: GiftList, item_count: int = 0, viewer_id: Optional[int] = None) -> dict:
         worker_base = (cfg.cf_wishlist_worker_url or "").strip().rstrip("/")
         return {
             "id": gl.id,
@@ -2261,15 +2280,20 @@ def create_app(
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
             "is_unified": bool(getattr(gl, "is_unified", False)),
+            "is_owner": viewer_id is None or gl.owner_user_id == viewer_id,
+            "collaborator_user_ids": sorted(
+                c.user_id for c in (getattr(gl, "collaborators", None) or [])
+            ),
             "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
             "item_count": item_count,
         }
 
-    def _gift_list_item_counts(session, owner_id: int) -> Dict[int, int]:
+    def _gift_list_item_counts(session, accessible_owner_ids: set[int]) -> Dict[int, int]:
+        if not accessible_owner_ids:
+            return {-1: 0}
         items = session.scalars(
             select(WatchItem)
             .where(
-                WatchItem.user_id == owner_id,
                 WatchItem.status != "archived",
                 (WatchItem.gift_list_id.is_not(None) | WatchItem.gift_list_memberships.any()),
             )
@@ -2294,13 +2318,19 @@ def create_app(
             caller = _require_caller(request, session)
             rows = session.scalars(
                 select(GiftList)
-                .where(GiftList.owner_user_id == caller.id)
+                .where(
+                    (GiftList.owner_user_id == caller.id)
+                    | GiftList.collaborators.any(GiftListCollaborator.user_id == caller.id)
+                )
+                .options(selectinload(GiftList.collaborators))
                 .order_by(GiftList.name.asc(), GiftList.id.asc())
             ).all()
-            counts = _gift_list_item_counts(session, caller.id)
+            counts = _gift_list_item_counts(session, {gl.owner_user_id for gl in rows} | {caller.id})
             return [
                 _serialize_gift_list(
-                    gl, counts.get(-1, 0) if getattr(gl, "is_unified", False) else counts.get(gl.id, 0)
+                    gl,
+                    counts.get(-1, 0) if getattr(gl, "is_unified", False) else counts.get(gl.id, 0),
+                    viewer_id=caller.id,
                 )
                 for gl in rows
             ]
@@ -2323,8 +2353,10 @@ def create_app(
             )
             session.add(gl)
             session.flush()
-            counts = _gift_list_item_counts(session, caller.id)
-            out = _serialize_gift_list(gl, counts.get(-1, 0) if gl.is_unified else 0)
+            counts = _gift_list_item_counts(session, {caller.id})
+            out = _serialize_gift_list(
+                gl, counts.get(-1, 0) if gl.is_unified else 0, viewer_id=caller.id
+            )
             gl_id = gl.id
         await _safe_sync_gift_list(gl_id)
         return out
@@ -2334,9 +2366,28 @@ def create_app(
         old_token = ""
         with get_session() as session:
             caller = _require_caller(request, session)
-            gl = session.get(GiftList, list_id)
-            if not gl or (gl.owner_user_id != caller.id and not caller.is_admin):
+            gl = session.scalar(
+                select(GiftList)
+                .where(GiftList.id == list_id)
+                .options(selectinload(GiftList.collaborators))
+            )
+            if not gl:
                 raise HTTPException(status_code=404, detail="Gift list not found")
+            collab_ids = {c.user_id for c in (gl.collaborators or [])}
+            is_owner_or_admin = gl.owner_user_id == caller.id or caller.is_admin
+            if not is_owner_or_admin and caller.id not in collab_ids:
+                raise HTTPException(status_code=404, detail="Gift list not found")
+            if body.collaborator_user_ids is not None:
+                if not is_owner_or_admin:
+                    raise HTTPException(status_code=403, detail="Only the list owner can manage collaborators")
+                wanted_ids = {int(uid) for uid in body.collaborator_user_ids if int(uid) != gl.owner_user_id}
+                for c in list(gl.collaborators or []):
+                    if c.user_id not in wanted_ids:
+                        session.delete(c)
+                cur_ids = {c.user_id for c in (gl.collaborators or [])}
+                for uid in sorted(wanted_ids - cur_ids):
+                    if session.get(User, uid):
+                        session.add(GiftListCollaborator(gift_list_id=gl.id, user_id=uid))
             if body.name is not None:
                 clean = body.name.strip()
                 if not clean:
@@ -2356,9 +2407,12 @@ def create_app(
                 gl.public_token = secrets.token_urlsafe(16)
             gl.updated_at = utcnow()
             session.flush()
-            counts = _gift_list_item_counts(session, gl.owner_user_id)
+            session.refresh(gl)
+            counts = _gift_list_item_counts(session, {gl.owner_user_id})
             out = _serialize_gift_list(
-                gl, counts.get(-1, 0) if gl.is_unified else counts.get(gl.id, 0)
+                gl,
+                counts.get(-1, 0) if gl.is_unified else counts.get(gl.id, 0),
+                viewer_id=caller.id,
             )
         if old_token:
             try:
