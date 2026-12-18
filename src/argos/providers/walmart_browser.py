@@ -162,18 +162,18 @@ class WalmartBrowserProvider(BaseProvider):
         if not self.is_configured(settings):
             return ProviderResult(error="walmart_browser disabled or CDP unavailable")
         queries = (watch_item.search_queries or [watch_item.name])[:2]
-        async_playwright = get_async_playwright()
-        if async_playwright is None:
+        async_pw, _ = get_async_playwright()
+        if async_pw is None:
             return ProviderResult(error="playwright not installed")
 
         all_listings: List[RawListing] = []
         seen_ids: set[str] = set()
         calls = 0
 
-        async with BROWSER_LOCK:
+        async with BROWSER_LOCK, async_pw() as p:
             try:
                 async with stealth_browser_session(
-                    async_playwright, cdp_url=settings.chromium_cdp_url
+                    p, cdp_url=settings.chromium_cdp_url
                 ) as (browser, is_remote):
                     ctx = (
                         browser.contexts[0]
