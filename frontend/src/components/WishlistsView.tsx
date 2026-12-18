@@ -27,6 +27,12 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
   const [newGiftRecipient, setNewGiftRecipient] = useState("");
   const [newGiftUnified, setNewGiftUnified] = useState(false);
   const [creatingGift, setCreatingGift] = useState(false);
+  const [customTitle, setCustomTitle] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [customNotes, setCustomNotes] = useState("");
+  const [customAmount, setCustomAmount] = useState("");
+  const [customListIds, setCustomListIds] = useState<number[]>([]);
+  const [addingCustom, setAddingCustom] = useState(false);
 
   async function loadWishlists() {
     try {
@@ -133,6 +139,42 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
       await loadWishlists();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to delete gift list");
+    }
+  }
+
+  async function addCustomWishlistLink() {
+    const title = customTitle.trim();
+    const url = customUrl.trim();
+    if (!title) return;
+    setAddingCustom(true);
+    try {
+      await apiJson("/api/items/induct", {
+        method: "POST",
+        body: JSON.stringify({
+          raw_request: title,
+          custom_name: title,
+          watch_mode: "wishlist_only",
+          pinned_url: url,
+          watch_url: url,
+          wishlist_notes: customNotes.trim(),
+          max_price_usd: customAmount ? Number(customAmount) : undefined,
+          is_wishlisted: customListIds.length === 0,
+          wishlist_visibility: customListIds.length === 0 ? defaultVis : "private",
+          gift_list_ids: customListIds,
+          auto_activate: true,
+        }),
+      });
+      setCustomTitle("");
+      setCustomUrl("");
+      setCustomNotes("");
+      setCustomAmount("");
+      setCustomListIds([]);
+      notify(`Added "${title}" to wishlist.`);
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to add custom wishlist link");
+    } finally {
+      setAddingCustom(false);
     }
   }
 
@@ -610,6 +652,92 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                 {creatingGift ? "Creating..." : "Create Gift List"}
               </button>
             </div>
+          </div>
+        </div>
+
+        <div className="panel" style={{ marginBottom: "1rem" }}>
+          <h2 style={{ fontSize: "1.05rem", marginTop: 0 }}>Add Non-Researchable Item / Link (529 Fund, Donation, Experience)</h2>
+          <p style={{ marginTop: 0, color: "var(--text-muted)", fontSize: "0.88rem" }}>
+            Add links like a 529 college fund, charity donation, or experience directly to a list without running price scraping or AI research.
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.65rem" }}>
+            <div className="field">
+              <label htmlFor="cw-title">Title</label>
+              <input
+                id="cw-title"
+                type="text"
+                placeholder="e.g. Ethan's 529 College Fund"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cw-url">Link URL</label>
+              <input
+                id="cw-url"
+                type="url"
+                placeholder="https://..."
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cw-amount">Suggested Amount ($ optional)</label>
+              <input
+                id="cw-amount"
+                type="number"
+                step="0.01"
+                placeholder="Any amount"
+                value={customAmount}
+                onChange={(e) => setCustomAmount(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="field" style={{ marginTop: "0.6rem" }}>
+            <label htmlFor="cw-notes">Comment / Note for Family</label>
+            <input
+              id="cw-notes"
+              type="text"
+              placeholder="e.g. Any contribution toward college savings is appreciated!"
+              value={customNotes}
+              onChange={(e) => setCustomNotes(e.target.value)}
+            />
+          </div>
+          {(data?.gift_lists || []).filter((gl) => !gl.is_unified).length > 0 ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center", marginTop: "0.65rem", fontSize: "0.86rem" }}>
+              <span style={{ color: "var(--text-muted)" }}>Add to list(s):</span>
+              {(data?.gift_lists || [])
+                .filter((gl) => !gl.is_unified)
+                .map((gl) => {
+                  const checked = customListIds.includes(gl.id);
+                  return (
+                    <label key={gl.id} className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setCustomListIds((prev) =>
+                            e.target.checked
+                              ? Array.from(new Set([...prev, gl.id]))
+                              : prev.filter((id) => id !== gl.id)
+                          )
+                        }
+                      />
+                      {gl.recipient_name} ({gl.name})
+                    </label>
+                  );
+                })}
+            </div>
+          ) : null}
+          <div style={{ marginTop: "0.75rem" }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={addingCustom || !customTitle.trim()}
+              onClick={() => void addCustomWishlistLink()}
+            >
+              {addingCustom ? "Adding..." : "Add Wishlist Link"}
+            </button>
           </div>
         </div>
 

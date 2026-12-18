@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Argos Clipper</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f6f4ef, #141311);
+        --card: light-dark(#ffffff, #1d1c19);
+        --text: light-dark(#1a1916, #f2efe9);
+        --muted: light-dark(#5c5850, #aba498);
+        --border: light-dark(#dcd7cc, #33302a);
+        --accent: light-dark(#9a4a0c, #e68c3a);
+      }
+      * { box-sizing: border-box; }
+      body {
+        width: 350px;
+        margin: 0;
+        padding: 12px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      h1 { font-size: 15px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+      label { display: block; font-size: 12px; font-weight: 600; margin: 8px 0 3px; }
+      input[type="text"], input[type="url"], input[type="number"], input[type="password"], select, textarea {
+        width: 100%;
+        padding: 7px 9px;
+        font: inherit;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+      }
+      .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+      .check { display: flex; gap: 6px; align-items: center; margin-top: 8px; font-size: 13px; font-weight: 500; cursor: pointer; }
+      button {
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary {
+        width: 100%;
+        margin-top: 10px;
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      .status { margin-top: 8px; font-size: 12px; min-height: 18px; color: var(--muted); }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1>
+      <span>Argos Watch &amp; Wishlist</span>
+      <button type="button" id="toggle-settings" style="padding:3px 8px;font-size:12px;">Settings</button>
+    </h1>
+
+    <section id="settings-panel" class="hidden">
+      <label for="argos-origin">Argos URL</label>
+      <input id="argos-origin" type="url" value="https://argos.awdball.com" />
+      <label for="api-token">API Token (Account &rarr; Copy Token)</label>
+      <input id="api-token" type="password" placeholder="argos_..." />
+      <div class="row">
+        <button type="button" id="detect-tab" style="flex:1;font-size:12px;">Auto-connect from Argos tab</button>
+        <button type="button" id="save-settings" style="font-size:12px;">Save</button>
+      </div>
+    </section>
+
+    <form id="clip-form">
+      <label for="item-title">Item Title</label>
+      <input id="item-title" type="text" required />
+
+      <label for="item-url">Page URL</label>
+      <input id="item-url" type="url" required />
+
+      <div class="row">
+        <div style="flex:1">
+          <label for="item-mode">Watch Type</label>
+          <select id="item-mode">
+            <option value="in_stock">In-Stock Alert (This URL)</option>
+            <option value="deal">Deal Hunt (Used &amp; New)</option>
+          </select>
+        </div>
+        <div style="width:105px">
+          <label for="item-price">Target ($)</label>
+          <input id="item-price" type="number" step="0.01" placeholder="Auto" />
+        </div>
+      </div>
+
+      <label class="check">
+        <input id="item-hot" type="checkbox" />
+        Hot priority
+      </label>
+
+      <label class="check">
+        <input id="item-wishlist" type="checkbox" />
+        Add to Wishlist
+      </label>
+
+      <div id="wishlist-opts" class="hidden">
+        <label for="wishlist-vis">Wishlist Visibility</label>
+        <select id="wishlist-vis">
+          <option value="circle">My Circle</option>
+          <option value="all_users">All Argos users</option>
+          <option value="private">Private</option>
+        </select>
+        <label for="wishlist-notes">Notes for gift shoppers</label>
+        <textarea id="wishlist-notes" rows="2" placeholder="Color, size, preferences..."></textarea>
+      </div>
+
+      <button type="submit" id="submit-btn" class="primary">Save to Argos</button>
+    </form>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

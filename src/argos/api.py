@@ -206,6 +206,7 @@ class InductRequest(BaseModel):
     wishlist_visibility: str = "private"
     wishlist_notes: str = ""
     pinned_url: str = ""
+    gift_list_ids: List[int] = Field(default_factory=list)
     variant_specs: Dict[str, Any] = Field(default_factory=dict)
     north_america_only: bool = True
     max_active_deals: int = Field(default=5, ge=0, le=50)
@@ -1587,7 +1588,8 @@ def create_app(
         if vis not in VALID_WISHLIST_VISIBILITIES:
             raise HTTPException(status_code=400, detail="Invalid wishlist_visibility")
 
-        if req.override_payload is None:
+        is_wishlist_only = str(req.watch_mode or "").strip().lower() == "wishlist_only"
+        if req.override_payload is None and not is_wishlist_only:
             ok_spec, spec_err = validate_watch_specificity(
                 req.raw_request,
                 watch_url=req.watch_url or req.pinned_url,
@@ -1598,12 +1600,71 @@ def create_app(
 
         with get_session() as session:
             caller = _require_caller(request, session)
-            if cfg.argos_require_auth and req.override_payload is None and not getattr(caller, "locale_configured", True):
+            if cfg.argos_require_auth and req.override_payload is None and not is_wishlist_only and not getattr(caller, "locale_configured", True):
                 raise HTTPException(
                     status_code=400,
                     detail="Please set your ZIP code and town/city before adding watches.",
                 )
             caller_uid = caller.id
+            caller_admin = bool(caller.is_admin)
+
+        if is_wishlist_only:
+            clean_link = (req.pinned_url or req.watch_url or "").strip()
+            title = (req.custom_name or req.raw_request or "").strip()[:255] or "Wishlist Item"
+            requested_gl_ids = sorted({int(gid) for gid in (req.gift_list_ids or []) if gid is not None})
+            sync_owner_ids = {caller_uid}
+            with get_session() as session:
+                for gid in requested_gl_ids:
+                    gl = session.get(GiftList, gid)
+                    if not gl:
+                        raise HTTPException(status_code=400, detail=f"Invalid gift_list_id: {gid}")
+                    collab_ids = {c.user_id for c in (gl.collaborators or [])}
+                    if not caller_admin and gl.owner_user_id != caller_uid and caller_uid not in collab_ids:
+                        raise HTTPException(status_code=400, detail=f"Invalid gift_list_id: {gid}")
+                    sync_owner_ids.add(gl.owner_user_id)
+                item = WatchItem(
+                    user_id=caller_uid,
+                    name=title,
+                    raw_request=req.raw_request or title,
+                    category="wishlist_only",
+                    search_queries=[],
+                    required_tokens=[],
+                    negative_keywords=[],
+                    retail_baseline_usd=req.max_price_usd,
+                    active_providers=[],
+                    watch_mode="wishlist_only",
+                    watch_url=clean_link,
+                    pinned_url=clean_link,
+                    status="active",
+                    research_status="ready",
+                    research_error="",
+                    is_wishlisted=bool(req.is_wishlisted or not requested_gl_ids),
+                    wishlist_visibility=vis,
+                    wishlist_notes=(req.wishlist_notes or "").strip(),
+                    gift_list_id=requested_gl_ids[0] if requested_gl_ids else None,
+                    induction_summary="Static wishlist link (no price scraping).",
+                    image_url=(req.image_url or "").strip()[:1000],
+                )
+                session.add(item)
+                session.flush()
+                for gid in requested_gl_ids:
+                    session.add(WatchItemGiftList(watch_item_id=item.id, gift_list_id=gid))
+                unified_ids = set(
+                    session.scalars(
+                        select(GiftList.id).where(
+                            GiftList.owner_user_id.in_(sync_owner_ids),
+                            GiftList.is_unified.is_(True),
+                        )
+                    ).all()
+                )
+                sync_gl_ids = sorted(set(requested_gl_ids) | unified_ids)
+                session.flush()
+                session.refresh(item)
+                serialized = _serialize_item(item, include_details=True)
+            await _safe_sync_public_wishlist(caller_uid)
+            for gid in sync_gl_ids:
+                await _safe_sync_gift_list(gid)
+            return serialized
         if req.async_research and req.override_payload is None:
             item_id = enqueue_item_research(
                 raw_request=req.raw_request,

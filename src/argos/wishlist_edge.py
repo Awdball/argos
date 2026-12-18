@@ -215,6 +215,7 @@ def _serialize_public_wishlist_items(
                 "id": item.id,
                 "name": item.name,
                 "category": item.category,
+                "watch_mode": getattr(item, "watch_mode", "deal"),
                 "wishlist_notes": notes,
                 "recipients": labels,
                 "pinned_url": (getattr(item, "pinned_url", "") or "").strip(),

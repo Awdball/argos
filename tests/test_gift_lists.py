@@ -249,3 +249,37 @@ def test_gift_list_collaborator_spouse_access(tmp_path):
         )
         assert bad_assign.status_code in (400, 403)
 
+
+def test_wishlist_only_529_fund_link_skips_research(client):
+    tc, _cfg = client
+    ethan = tc.post(
+        "/api/gift-lists",
+        json={"name": "Ethan's List", "recipient_name": "Ethan"},
+    ).json()
+
+    res = tc.post(
+        "/api/items/induct",
+        json={
+            "raw_request": "Ethan's 529 College Fund",
+            "custom_name": "Ethan's 529 College Fund",
+            "watch_mode": "wishlist_only",
+            "pinned_url": "https://www.ugift529.com/read/example-code",
+            "wishlist_notes": "Any contribution toward college savings!",
+            "gift_list_ids": [ethan["id"]],
+        },
+    )
+    assert res.status_code == 200
+    created = res.json()
+    assert created["watch_mode"] == "wishlist_only"
+    assert created["research_status"] == "ready"
+    assert created["active_providers"] == []
+    assert created["gift_list_ids"] == [ethan["id"]]
+
+    with get_session() as session:
+        gl = session.get(GiftList, ethan["id"])
+        snap = build_gift_list_snapshot(session, gl)
+        assert len(snap["items"]) == 1
+        assert snap["items"][0]["watch_mode"] == "wishlist_only"
+        assert snap["items"][0]["buy_url"] == "https://www.ugift529.com/read/example-code"
+        assert snap["items"][0]["wishlist_notes"] == "Any contribution toward college savings!"
+

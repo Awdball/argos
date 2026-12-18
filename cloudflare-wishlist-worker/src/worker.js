@@ -472,8 +472,8 @@ export async function handleRequest(request, env) {
                 </div>
                 <div>
                   <div class="price-row" style="margin-bottom:.6rem;">
-                    <span>${item.current_price_usd != null ? "Live retail" : "Est. retail"}</span>
-                    <strong>${escapeHtml(fmtUsd(retailPrice))}</strong>
+                    <span>${item.watch_mode === "wishlist_only" && retailPrice == null ? "Gift / Donation Link" : (item.current_price_usd != null ? "Live retail" : "Est. retail")}</span>
+                    <strong>${item.watch_mode === "wishlist_only" && retailPrice == null ? "Any amount" : escapeHtml(fmtUsd(retailPrice))}</strong>
                   </div>
                   <div class="actions">
                     ${buyHref ? `<a class="btn" href="${escapeHtml(buyHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(retailerLabel)} &rarr;</a>` : "<span></span>"}

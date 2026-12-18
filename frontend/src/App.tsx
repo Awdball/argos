@@ -929,6 +929,9 @@ export function App() {
                               </span>
                             ) : null}
                             {item.is_hot ? <span className="badge badge-accent">Hot</span> : null}
+                            {item.watch_mode === "wishlist_only" ? (
+                              <span className="badge badge-gift">Wishlist Link</span>
+                            ) : null}
                             {item.watch_mode === "in_stock" ? (
                               <span
                                 className={`badge ${
@@ -1024,7 +1027,9 @@ export function App() {
                           </div>
                         ) : (
                           <span style={{ color: "var(--text-muted)", fontSize: "0.83rem" }}>
-                            {item.research_status === "ready"
+                            {item.watch_mode === "wishlist_only"
+                              ? item.wishlist_notes || "Static wishlist link (no price scraping)"
+                              : item.research_status === "ready"
                               ? `Watching ${item.retailer_matrix.length} retailer benchmark${
                                   item.retailer_matrix.length === 1 ? "" : "s"
                                 }`

@@ -169,7 +169,7 @@ export interface WatchItemView {
   active_providers: string[];
   radius_miles: number;
   is_hot: boolean;
-  watch_mode: "deal" | "in_stock";
+  watch_mode: "deal" | "in_stock" | "wishlist_only";
   watch_url: string;
   last_stock_state: string;
   status: string;
