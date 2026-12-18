@@ -25,6 +25,7 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
   const [savingPublic, setSavingPublic] = useState(false);
   const [newGiftName, setNewGiftName] = useState("");
   const [newGiftRecipient, setNewGiftRecipient] = useState("");
+  const [newGiftUnified, setNewGiftUnified] = useState(false);
   const [creatingGift, setCreatingGift] = useState(false);
 
   async function loadWishlists() {
@@ -90,10 +91,16 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
     try {
       await apiJson<GiftListSummary>("/api/gift-lists", {
         method: "POST",
-        body: JSON.stringify({ name, recipient_name: recipient, allow_claim: true }),
+        body: JSON.stringify({
+          name,
+          recipient_name: recipient,
+          allow_claim: true,
+          is_unified: newGiftUnified,
+        }),
       });
       setNewGiftName("");
       setNewGiftRecipient("");
+      setNewGiftUnified(false);
       notify(`Created secret gift list "${name}" for ${recipient}.`);
       await loadWishlists();
     } catch (err) {
@@ -586,6 +593,14 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
               />
             </div>
             <div>
+              <label className="checkbox-row" style={{ marginBottom: "0.45rem" }}>
+                <input
+                  type="checkbox"
+                  checked={newGiftUnified}
+                  onChange={(e) => setNewGiftUnified(e.target.checked)}
+                />
+                Unified list (combines all recipients into one link)
+              </label>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -611,7 +626,10 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                 <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "0.75rem", alignItems: "center" }}>
                   <div>
                     <h3 style={{ margin: 0, fontSize: "1.05rem" }}>
-                      {gl.name} <span className="badge badge-gift">For {gl.recipient_name}</span>
+                      {gl.name}{" "}
+                      <span className="badge badge-gift">
+                        {gl.is_unified ? `Unified (${gl.recipient_name})` : `For ${gl.recipient_name}`}
+                      </span>
                     </h3>
                     <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
                       {(gl.items || []).length} item{(gl.items || []).length === 1 ? "" : "s"}
@@ -682,7 +700,9 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                               </button>
                             </h4>
                             <div className="badge-row">
-                              <span className="badge badge-gift">Gift: {gl.recipient_name}</span>
+                              <span className="badge badge-gift">
+                                Gift: {item.gift_recipient_name || gl.recipient_name}
+                              </span>
                             </div>
                           </div>
                         </div>

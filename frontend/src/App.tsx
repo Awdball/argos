@@ -305,16 +305,29 @@ export function App() {
     }
   }
 
-  async function assignGiftListQuick(item: WatchItemView, giftListId: number | null) {
+  async function toggleGiftRecipientQuick(item: WatchItemView, giftListId: number) {
+    const currentIds = new Set<number>(
+      item.gift_list_ids && item.gift_list_ids.length > 0
+        ? item.gift_list_ids
+        : item.gift_list_id
+        ? [item.gift_list_id]
+        : []
+    );
+    if (currentIds.has(giftListId)) {
+      currentIds.delete(giftListId);
+    } else {
+      currentIds.add(giftListId);
+    }
+    const nextIds = Array.from(currentIds).sort((a, b) => a - b);
     try {
       await apiJson(`/api/items/${item.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ gift_list_id: giftListId }),
+        body: JSON.stringify({ gift_list_ids: nextIds }),
       });
-      notify(giftListId ? "Assigned to gift list." : "Moved back to personal watches.");
+      notify(nextIds.length > 0 ? "Updated gift recipients." : "Moved back to personal watches.");
       await loadAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Failed to assign gift list");
+      notify(err instanceof Error ? err.message : "Failed to update gift recipients");
     }
   }
 
@@ -391,8 +404,9 @@ export function App() {
   const visibleItems = (dashboard?.items || [])
     .filter((it) => {
       if (ownerFilter === "mine" && auth.user && it.user_id !== auth.user.id) return false;
-      if (recipientFilter === "mine" && it.gift_list_id) return false;
-      if (recipientFilter === "gifts" && !it.gift_list_id) return false;
+      const itemIsGift = Boolean((it.gift_list_ids && it.gift_list_ids.length > 0) || it.gift_list_id);
+      if (recipientFilter === "mine" && itemIsGift) return false;
+      if (recipientFilter === "gifts" && !itemIsGift) return false;
       if (filterText.trim()) {
         const q = filterText.trim().toLowerCase();
         return (
@@ -877,7 +891,13 @@ export function App() {
                   const topDealHref = topDeal ? safeHref(topDeal.url) : undefined;
                   const stockHref = item.watch_mode === "in_stock" ? safeHref(item.watch_url) : undefined;
                   const isHighlighted = item.id === liveJustAdded?.id;
-                  const isGift = Boolean(item.gift_list_id);
+                  const itemGlIds =
+                    item.gift_list_ids && item.gift_list_ids.length > 0
+                      ? item.gift_list_ids
+                      : item.gift_list_id
+                      ? [item.gift_list_id]
+                      : [];
+                  const isGift = itemGlIds.length > 0;
                   return (
                     <article
                       key={item.id}
@@ -922,8 +942,8 @@ export function App() {
                                   : "Stock Watch"}
                               </span>
                             ) : null}
-                            {item.is_wishlisted && !item.gift_list_id ? <span className="badge">Wishlist</span> : null}
-                            {item.gift_list_id ? (
+                            {item.is_wishlisted && !isGift ? <span className="badge">Wishlist</span> : null}
+                            {isGift ? (
                               <span className="badge badge-gift">
                                 Gift: {item.gift_recipient_name || item.gift_list_name || "Other"}
                               </span>
@@ -1039,7 +1059,7 @@ export function App() {
                       <div className="watch-card-actions">
                         {!auth.user || item.user_id === auth.user.id ? (
                           <div className="card-wl-controls">
-                            {!item.gift_list_id ? (
+                            {!isGift ? (
                               <label className="checkbox-row">
                                 <input
                                   type="checkbox"
@@ -1049,7 +1069,7 @@ export function App() {
                                 Wishlist
                               </label>
                             ) : null}
-                            {item.is_wishlisted && !item.gift_list_id ? (
+                            {item.is_wishlisted && !isGift ? (
                               <select
                                 className="card-wl-vis"
                                 aria-label={`Wishlist visibility for ${item.name}`}
@@ -1068,25 +1088,25 @@ export function App() {
                                 <option value="private">Private</option>
                               </select>
                             ) : null}
-                            {(dashboard?.gift_lists?.length || 0) > 0 ? (
-                              <select
-                                className="card-wl-vis"
-                                aria-label={`Gift recipient for ${item.name}`}
-                                value={item.gift_list_id ? String(item.gift_list_id) : ""}
-                                onChange={(e) =>
-                                  void assignGiftListQuick(
-                                    item,
-                                    e.target.value ? Number(e.target.value) : null
-                                  )
-                                }
-                              >
-                                <option value="">For Me</option>
-                                {(dashboard?.gift_lists || []).map((gl) => (
-                                  <option key={gl.id} value={String(gl.id)}>
-                                    Gift: {gl.recipient_name}
-                                  </option>
-                                ))}
-                              </select>
+                            {(dashboard?.gift_lists || []).filter((gl) => !gl.is_unified).length > 0 ? (
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem" }}>
+                                {(dashboard?.gift_lists || [])
+                                  .filter((gl) => !gl.is_unified)
+                                  .map((gl) => {
+                                    const active = itemGlIds.includes(gl.id);
+                                    return (
+                                      <button
+                                        key={gl.id}
+                                        type="button"
+                                        className={`btn btn-sm ${active ? "badge-gift" : ""}`}
+                                        aria-pressed={active}
+                                        onClick={() => void toggleGiftRecipientQuick(item, gl.id)}
+                                      >
+                                        {active ? `✓ ${gl.recipient_name}` : gl.recipient_name}
+                                      </button>
+                                    );
+                                  })}
+                              </div>
                             ) : null}
                           </div>
                         ) : (

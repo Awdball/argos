@@ -16,7 +16,7 @@ from argos.companion import (
 )
 from argos.config import Settings
 from argos.db import get_session
-from argos.models import GiftList, User, WatchItem, utcnow
+from argos.models import GiftList, User, WatchItem, WatchItemGiftList, utcnow
 import re
 from urllib.parse import urlparse
 from argos.providers.link_resolver import domain_of, is_non_retail_source_url
@@ -195,7 +195,11 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
     }
 
 
-def _serialize_public_wishlist_items(rows: List[WatchItem]) -> List[Dict[str, Any]]:
+def _serialize_public_wishlist_items(
+    rows: List[WatchItem],
+    recipient_labels: Optional[Dict[int, List[str]]] = None,
+    include_recipient_prefix: bool = False,
+) -> List[Dict[str, Any]]:
     """Convert WatchItems into sanitized public wishlist items with zero PII/geo."""
     items_out: List[Dict[str, Any]] = []
     for item in rows:
@@ -204,12 +208,19 @@ def _serialize_public_wishlist_items(rows: List[WatchItem]) -> List[Dict[str, An
         img_url = (item.image_url or "").strip()
         if not img_url.startswith("https://"):
             img_url = ""
+        labels = (recipient_labels or {}).get(item.id, [])
+        notes = item.wishlist_notes or ""
+        if include_recipient_prefix and labels:
+            who = " & ".join(labels)
+            prefix = f"[For: {who}]"
+            notes = f"{prefix} {notes}".strip() if notes else prefix
         items_out.append(
             {
                 "id": item.id,
                 "name": item.name,
                 "category": item.category,
-                "wishlist_notes": item.wishlist_notes or "",
+                "wishlist_notes": notes,
+                "recipients": labels,
                 "pinned_url": (getattr(item, "pinned_url", "") or "").strip(),
                 "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
                 "retail_baseline_usd": item.retail_baseline_usd,
@@ -233,6 +244,7 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
             WatchItem.user_id == user.id,
             WatchItem.is_wishlisted.is_(True),
             WatchItem.gift_list_id.is_(None),
+            ~WatchItem.gift_list_memberships.any(),
             WatchItem.status != "archived",
             WatchItem.wishlist_visibility == "all_users",
         )
@@ -254,28 +266,61 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
 
 
 def build_gift_list_snapshot(session: Session, gift_list: GiftList) -> Dict[str, Any]:
-    """Assemble a sanitized public snapshot for a dedicated recipient GiftList."""
+    """Assemble a sanitized public snapshot for an individual or unified recipient GiftList."""
+    is_unified = bool(getattr(gift_list, "is_unified", False))
     stmt = (
         select(WatchItem)
         .where(
-            WatchItem.gift_list_id == gift_list.id,
+            WatchItem.user_id == gift_list.owner_user_id,
             WatchItem.status != "archived",
         )
         .options(
             selectinload(WatchItem.benchmarks),
             selectinload(WatchItem.listings),
             selectinload(WatchItem.claim),
+            selectinload(WatchItem.gift_list),
+            selectinload(WatchItem.gift_list_memberships).selectinload(WatchItemGiftList.gift_list),
         )
         .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
     )
+    if is_unified:
+        stmt = stmt.where(
+            WatchItem.gift_list_id.is_not(None) | WatchItem.gift_list_memberships.any()
+        )
+    else:
+        stmt = stmt.where(
+            (WatchItem.gift_list_id == gift_list.id)
+            | WatchItem.gift_list_memberships.any(WatchItemGiftList.gift_list_id == gift_list.id)
+        )
     rows = session.scalars(stmt).all()
+    recipient_labels: Dict[int, List[str]] = {}
+    for it in rows:
+        names: List[str] = []
+        seen_names: set[str] = set()
+        for mem in getattr(it, "gift_list_memberships", None) or []:
+            gl = getattr(mem, "gift_list", None)
+            if gl and not getattr(gl, "is_unified", False):
+                rname = (gl.recipient_name or gl.name or "").strip()
+                if rname and rname.lower() not in seen_names:
+                    seen_names.add(rname.lower())
+                    names.append(rname)
+        if not names and getattr(it, "gift_list", None) and not getattr(it.gift_list, "is_unified", False):
+            rname = (it.gift_list.recipient_name or it.gift_list.name or "").strip()
+            if rname:
+                names.append(rname)
+        recipient_labels[it.id] = names
+
     display_owner = (gift_list.recipient_name or gift_list.name or "Gift List").strip()
     return {
         "share_token": gift_list.public_token,
         "owner_name": display_owner,
         "allow_claim": bool(gift_list.allow_claim),
         "updated_at": utcnow().isoformat(),
-        "items": _serialize_public_wishlist_items(rows),
+        "items": _serialize_public_wishlist_items(
+            rows,
+            recipient_labels=recipient_labels,
+            include_recipient_prefix=is_unified,
+        ),
     }
 
 

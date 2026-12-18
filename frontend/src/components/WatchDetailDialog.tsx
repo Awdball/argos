@@ -40,7 +40,7 @@ export function WatchDetailDialog({
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [vis, setVis] = useState<WishlistVisibility>("private");
   const [wlNotes, setWlNotes] = useState("");
-  const [giftListId, setGiftListId] = useState<string>("");
+  const [giftListIds, setGiftListIds] = useState<number[]>([]);
   const [pinnedUrl, setPinnedUrl] = useState("");
   const [vsGender, setVsGender] = useState("");
   const [vsSize, setVsSize] = useState("");
@@ -67,7 +67,13 @@ export function WatchDetailDialog({
     setIsWishlisted(Boolean(item.is_wishlisted));
     setVis(item.wishlist_visibility || "private");
     setWlNotes(item.wishlist_notes || "");
-    setGiftListId(item.gift_list_id ? String(item.gift_list_id) : "");
+    setGiftListIds(
+      item.gift_list_ids && item.gift_list_ids.length > 0
+        ? item.gift_list_ids
+        : item.gift_list_id
+        ? [item.gift_list_id]
+        : []
+    );
     setPinnedUrl(item.pinned_url || "");
     const vs = item.variant_specs || {};
     setVsGender(vs.gender || "");
@@ -113,7 +119,7 @@ export function WatchDetailDialog({
           is_wishlisted: isWishlisted,
           wishlist_visibility: vis,
           wishlist_notes: wlNotes.trim(),
-          gift_list_id: giftListId ? Number(giftListId) : null,
+          gift_list_ids: giftListIds,
           pinned_url: pinnedUrl.trim(),
           variant_specs: {
             ...(vsGender.trim() ? { gender: vsGender.trim() } : {}),
@@ -447,21 +453,32 @@ export function WatchDetailDialog({
               <label htmlFor="wd-rad">Local Radius (mi)</label>
               <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
             </div>
-            {giftLists.length > 0 ? (
-              <div className="field">
-                <label htmlFor="wd-gift-list">Who is this for?</label>
-                <select
-                  id="wd-gift-list"
-                  value={giftListId}
-                  onChange={(e) => setGiftListId(e.target.value)}
-                >
-                  <option value="">For Me (Personal)</option>
-                  {giftLists.map((gl) => (
-                    <option key={gl.id} value={String(gl.id)}>
-                      Gift: {gl.recipient_name} ({gl.name})
-                    </option>
-                  ))}
-                </select>
+            {giftLists.filter((gl) => !gl.is_unified).length > 0 ? (
+              <div className="field" style={{ gridColumn: "1 / -1" }}>
+                <label>Who is this for? (Leave unchecked for personal)</label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", marginTop: "0.3rem" }}>
+                  {giftLists
+                    .filter((gl) => !gl.is_unified)
+                    .map((gl) => {
+                      const checked = giftListIds.includes(gl.id);
+                      return (
+                        <label key={gl.id} className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setGiftListIds((prev) =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, gl.id]))
+                                  : prev.filter((id) => id !== gl.id)
+                              );
+                            }}
+                          />
+                          {gl.recipient_name} ({gl.name})
+                        </label>
+                      );
+                    })}
+                </div>
               </div>
             ) : null}
           </div>

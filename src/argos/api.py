@@ -82,6 +82,7 @@ from argos.models import (
     ProviderGap,
     User,
     WatchItem,
+    WatchItemGiftList,
     WishlistClaim,
     utcnow,
 )
@@ -255,6 +256,7 @@ class WatchPatchRequest(BaseModel):
     wishlist_visibility: Optional[str] = None
     wishlist_notes: Optional[str] = None
     gift_list_id: Optional[int] = None
+    gift_list_ids: Optional[List[int]] = None
     pinned_url: Optional[str] = None
     variant_specs: Optional[Dict[str, Any]] = None
     structured_spec: Optional[Dict[str, Any]] = None
@@ -278,12 +280,14 @@ class GiftListCreateRequest(BaseModel):
     name: str
     recipient_name: str
     allow_claim: bool = True
+    is_unified: bool = False
 
 
 class GiftListPatchRequest(BaseModel):
     name: Optional[str] = None
     recipient_name: Optional[str] = None
     allow_claim: Optional[bool] = None
+    is_unified: Optional[bool] = None
     regenerate_token: bool = False
 
 
@@ -372,6 +376,10 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
         "gift_list_id": getattr(item, "gift_list_id", None),
+        "gift_list_ids": sorted(
+            {m.gift_list_id for m in (getattr(item, "gift_list_memberships", None) or [])}
+            | ({item.gift_list_id} if getattr(item, "gift_list_id", None) else set())
+        ),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "structured_spec": dict(getattr(item, "structured_spec", None) or {}),
@@ -1754,11 +1762,35 @@ def create_app(
             _assert_item_owner_or_admin(item, request)
             updates = body.model_dump(exclude_unset=True)
             viewer_ids = updates.pop("shared_viewer_ids", None)
-            old_gift_list_id = getattr(item, "gift_list_id", None)
-            if "gift_list_id" in updates and updates["gift_list_id"] is not None:
-                gl = session.get(GiftList, int(updates["gift_list_id"]))
-                if not gl or (gl.owner_user_id != item.user_id and not getattr(request.state, "is_admin", False)):
-                    raise HTTPException(status_code=400, detail="Invalid gift_list_id")
+            old_gl_ids = {
+                m.gift_list_id for m in (getattr(item, "gift_list_memberships", None) or [])
+            }
+            if getattr(item, "gift_list_id", None):
+                old_gl_ids.add(item.gift_list_id)
+
+            new_gl_ids: Optional[List[int]] = None
+            if "gift_list_ids" in updates:
+                raw_ids = updates.pop("gift_list_ids")
+                updates.pop("gift_list_id", None)
+                new_gl_ids = sorted({int(gid) for gid in (raw_ids or []) if gid is not None})
+            elif "gift_list_id" in updates:
+                single_id = updates.pop("gift_list_id")
+                new_gl_ids = [int(single_id)] if single_id is not None else []
+
+            if new_gl_ids is not None:
+                for gid in new_gl_ids:
+                    gl = session.get(GiftList, gid)
+                    if not gl or (gl.owner_user_id != item.user_id and not getattr(request.state, "is_admin", False)):
+                        raise HTTPException(status_code=400, detail=f"Invalid gift_list_id: {gid}")
+                existing_mems = list(getattr(item, "gift_list_memberships", None) or [])
+                for mem in existing_mems:
+                    if mem.gift_list_id not in new_gl_ids:
+                        session.delete(mem)
+                existing_set = {mem.gift_list_id for mem in existing_mems}
+                for gid in new_gl_ids:
+                    if gid not in existing_set:
+                        session.add(WatchItemGiftList(watch_item_id=item.id, gift_list_id=gid))
+                item.gift_list_id = new_gl_ids[0] if new_gl_ids else None
             if "wishlist_visibility" in updates:
                 vis = str(updates["wishlist_visibility"] or "private").strip().lower()
                 if vis not in VALID_WISHLIST_VISIBILITIES:
@@ -1779,19 +1811,40 @@ def create_app(
                 set_item_share_viewer_ids(session, item.id, item.user_id, viewer_ids)
             item.updated_at = utcnow()
             owner_id = item.user_id
-            new_gift_list_id = getattr(item, "gift_list_id", None)
-            touches_wishlist = any(
-                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "gift_list_id", "pinned_url", "variant_specs", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
+            final_gl_ids = set(new_gl_ids) if new_gl_ids is not None else set(old_gl_ids)
+            unified_gl_ids = set(
+                session.scalars(
+                    select(GiftList.id).where(
+                        GiftList.owner_user_id == owner_id,
+                        GiftList.is_unified.is_(True),
+                    )
+                ).all()
+            )
+            sync_gl_ids = sorted(old_gl_ids | final_gl_ids | unified_gl_ids)
+            touches_wishlist = (
+                new_gl_ids is not None
+                or any(
+                    k in updates
+                    for k in (
+                        "is_wishlisted",
+                        "wishlist_visibility",
+                        "wishlist_notes",
+                        "pinned_url",
+                        "variant_specs",
+                        "status",
+                        "name",
+                        "new_deal_target_usd",
+                        "retail_baseline_usd",
+                    )
+                )
             )
             session.flush()
             session.refresh(item)
             serialized = _serialize_item(item, include_details=True)
         if touches_wishlist:
             await _safe_sync_public_wishlist(owner_id)
-            if old_gift_list_id:
-                await _safe_sync_gift_list(old_gift_list_id)
-            if new_gift_list_id and new_gift_list_id != old_gift_list_id:
-                await _safe_sync_gift_list(new_gift_list_id)
+            for gid in sync_gl_ids:
+                await _safe_sync_gift_list(gid)
         return serialized
 
     @app.post("/api/items/{item_id}/benchmarks")
@@ -2207,9 +2260,33 @@ def create_app(
             "recipient_name": gl.recipient_name,
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
+            "is_unified": bool(getattr(gl, "is_unified", False)),
             "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
             "item_count": item_count,
         }
+
+    def _gift_list_item_counts(session, owner_id: int) -> Dict[int, int]:
+        items = session.scalars(
+            select(WatchItem)
+            .where(
+                WatchItem.user_id == owner_id,
+                WatchItem.status != "archived",
+                (WatchItem.gift_list_id.is_not(None) | WatchItem.gift_list_memberships.any()),
+            )
+            .options(selectinload(WatchItem.gift_list_memberships))
+        ).all()
+        counts: Dict[int, int] = {}
+        total_gift_items = 0
+        for it in items:
+            gids = {m.gift_list_id for m in (it.gift_list_memberships or [])}
+            if it.gift_list_id is not None:
+                gids.add(it.gift_list_id)
+            if gids:
+                total_gift_items += 1
+            for gid in gids:
+                counts[gid] = counts.get(gid, 0) + 1
+        counts[-1] = total_gift_items
+        return counts
 
     @app.get("/api/gift-lists")
     def list_gift_lists(request: Request) -> list:
@@ -2220,19 +2297,13 @@ def create_app(
                 .where(GiftList.owner_user_id == caller.id)
                 .order_by(GiftList.name.asc(), GiftList.id.asc())
             ).all()
-            counts = {
-                gid: int(cnt)
-                for gid, cnt in session.execute(
-                    select(WatchItem.gift_list_id, func.count(WatchItem.id))
-                    .where(
-                        WatchItem.user_id == caller.id,
-                        WatchItem.gift_list_id.is_not(None),
-                        WatchItem.status != "archived",
-                    )
-                    .group_by(WatchItem.gift_list_id)
-                ).all()
-            }
-            return [_serialize_gift_list(gl, counts.get(gl.id, 0)) for gl in rows]
+            counts = _gift_list_item_counts(session, caller.id)
+            return [
+                _serialize_gift_list(
+                    gl, counts.get(-1, 0) if getattr(gl, "is_unified", False) else counts.get(gl.id, 0)
+                )
+                for gl in rows
+            ]
 
     @app.post("/api/gift-lists")
     async def create_gift_list(body: GiftListCreateRequest, request: Request) -> dict:
@@ -2248,10 +2319,12 @@ def create_app(
                 recipient_name=recipient[:120],
                 public_token=secrets.token_urlsafe(16),
                 allow_claim=bool(body.allow_claim),
+                is_unified=bool(body.is_unified),
             )
             session.add(gl)
             session.flush()
-            out = _serialize_gift_list(gl, 0)
+            counts = _gift_list_item_counts(session, caller.id)
+            out = _serialize_gift_list(gl, counts.get(-1, 0) if gl.is_unified else 0)
             gl_id = gl.id
         await _safe_sync_gift_list(gl_id)
         return out
@@ -2276,20 +2349,17 @@ def create_app(
                 gl.recipient_name = clean_r[:120]
             if body.allow_claim is not None:
                 gl.allow_claim = bool(body.allow_claim)
+            if body.is_unified is not None:
+                gl.is_unified = bool(body.is_unified)
             if body.regenerate_token:
                 old_token = gl.public_token
                 gl.public_token = secrets.token_urlsafe(16)
             gl.updated_at = utcnow()
             session.flush()
-            cnt = int(
-                session.scalar(
-                    select(func.count(WatchItem.id)).where(
-                        WatchItem.gift_list_id == gl.id, WatchItem.status != "archived"
-                    )
-                )
-                or 0
+            counts = _gift_list_item_counts(session, gl.owner_user_id)
+            out = _serialize_gift_list(
+                gl, counts.get(-1, 0) if gl.is_unified else counts.get(gl.id, 0)
             )
-            out = _serialize_gift_list(gl, cnt)
         if old_token:
             try:
                 await delete_public_wishlist_snapshot(old_token, cfg)

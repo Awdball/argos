@@ -154,6 +154,12 @@ def ensure_schema_migrations(engine: Engine) -> None:
         icols = {col["name"] for col in inspector.get_columns("invite_links")}
         if "invited_email" not in icols:
             statements.append("ALTER TABLE invite_links ADD COLUMN invited_email VARCHAR(255)")
+    if "gift_lists" in tables:
+        glcols = {col["name"] for col in inspector.get_columns("gift_lists")}
+        if "is_unified" not in glcols:
+            statements.append(
+                f"ALTER TABLE gift_lists ADD COLUMN is_unified BOOLEAN NOT NULL DEFAULT {bool_false}"
+            )
     if statements:
         with engine.begin() as conn:
             for stmt in statements:

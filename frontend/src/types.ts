@@ -137,6 +137,7 @@ export interface GiftListSummary {
   recipient_name: string;
   public_token: string;
   allow_claim: boolean;
+  is_unified?: boolean;
   share_url: string;
   item_count?: number;
   items?: WatchItemView[];
@@ -176,8 +177,10 @@ export interface WatchItemView {
   wishlist_visibility: WishlistVisibility;
   wishlist_notes: string;
   gift_list_id?: number | null;
+  gift_list_ids?: number[];
   gift_list_name?: string;
   gift_recipient_name?: string;
+  gift_recipient_names?: string[];
   pinned_url?: string;
   variant_specs?: VariantSpecs;
   structured_spec?: StructuredSpec;

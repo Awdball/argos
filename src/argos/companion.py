@@ -21,6 +21,7 @@ from argos.models import (
     ProviderGap,
     User,
     WatchItem,
+    WatchItemGiftList,
     WishlistClaim,
     utcnow,
 )
@@ -561,9 +562,47 @@ def build_item_companion_view(
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
         "gift_list_id": getattr(item, "gift_list_id", None),
+        "gift_list_ids": sorted(
+            {
+                m.gift_list_id
+                for m in (getattr(item, "gift_list_memberships", None) or [])
+            }
+            | ({item.gift_list_id} if getattr(item, "gift_list_id", None) else set())
+        ),
         "gift_list_name": item.gift_list.name if getattr(item, "gift_list", None) else "",
-        "gift_recipient_name": (
-            item.gift_list.recipient_name if getattr(item, "gift_list", None) else ""
+        "gift_recipient_names": (
+            [
+                (m.gift_list.recipient_name or m.gift_list.name)
+                for m in sorted(
+                    (getattr(item, "gift_list_memberships", None) or []),
+                    key=lambda x: x.gift_list_id,
+                )
+                if getattr(m, "gift_list", None) and not getattr(m.gift_list, "is_unified", False)
+            ]
+            or (
+                [(item.gift_list.recipient_name or item.gift_list.name)]
+                if getattr(item, "gift_list", None) and not getattr(item.gift_list, "is_unified", False)
+                else []
+            )
+        ),
+        "gift_recipient_name": " & ".join(
+            [
+                (m.gift_list.recipient_name or m.gift_list.name)
+                for m in sorted(
+                    (getattr(item, "gift_list_memberships", None) or []),
+                    key=lambda x: x.gift_list_id,
+                )
+                if getattr(m, "gift_list", None) and not getattr(m.gift_list, "is_unified", False)
+            ]
+            or (
+                [(item.gift_list.recipient_name or item.gift_list.name)]
+                if getattr(item, "gift_list", None) and not getattr(item.gift_list, "is_unified", False)
+                else (
+                    [(item.gift_list.recipient_name or item.gift_list.name)]
+                    if getattr(item, "gift_list", None)
+                    else []
+                )
+            )
         ),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
@@ -611,6 +650,7 @@ def build_dashboard_payload(
             selectinload(WatchItem.run_states),
             selectinload(WatchItem.item_shares),
             selectinload(WatchItem.gift_list),
+            selectinload(WatchItem.gift_list_memberships).selectinload(WatchItemGiftList.gift_list),
         )
         .order_by(WatchItem.id.asc())
     )
@@ -710,8 +750,13 @@ def build_dashboard_payload(
             "recipient_name": gl.recipient_name,
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
+            "is_unified": bool(getattr(gl, "is_unified", False)),
             "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
-            "item_count": sum(1 for i in enriched_items if i.get("gift_list_id") == gl.id),
+            "item_count": (
+                sum(1 for i in enriched_items if (i.get("gift_list_ids") or []))
+                if getattr(gl, "is_unified", False)
+                else sum(1 for i in enriched_items if gl.id in (i.get("gift_list_ids") or []))
+            ),
         }
         for gl in gift_lists_rows
     ]
@@ -794,7 +839,11 @@ def build_wishlist_payload(
         select(WatchItem)
         .where(
             WatchItem.status != "archived",
-            (WatchItem.is_wishlisted.is_(True)) | (WatchItem.gift_list_id.is_not(None)),
+            (
+                WatchItem.is_wishlisted.is_(True)
+                | WatchItem.gift_list_id.is_not(None)
+                | WatchItem.gift_list_memberships.any()
+            ),
         )
         .options(
             selectinload(WatchItem.owner),
@@ -804,6 +853,7 @@ def build_wishlist_payload(
             selectinload(WatchItem.item_shares),
             selectinload(WatchItem.claim),
             selectinload(WatchItem.gift_list),
+            selectinload(WatchItem.gift_list_memberships).selectinload(WatchItemGiftList.gift_list),
         )
         .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
     )
@@ -812,15 +862,21 @@ def build_wishlist_payload(
     mine: List[Dict[str, Any]] = []
     shared_by_owner: Dict[int, Dict[str, Any]] = {}
     gift_items_by_list: Dict[int, List[Dict[str, Any]]] = {}
+    unified_gift_items: List[Dict[str, Any]] = []
     circle_cache: Dict[int, set[int]] = {}
 
     for it in items:
-        if it.gift_list_id is not None:
+        item_gl_ids = sorted(
+            {m.gift_list_id for m in (getattr(it, "gift_list_memberships", None) or [])}
+            | ({it.gift_list_id} if it.gift_list_id is not None else set())
+        )
+        if item_gl_ids:
             # Secret gift list items stay isolated from personal & circle wishlists.
             if viewer_user_id is not None and it.user_id == viewer_user_id:
-                gift_items_by_list.setdefault(it.gift_list_id, []).append(
-                    build_item_companion_view(it, gap_map, settings)
-                )
+                view = build_item_companion_view(it, gap_map, settings)
+                unified_gift_items.append(view)
+                for gid in item_gl_ids:
+                    gift_items_by_list.setdefault(gid, []).append(view)
             continue
         if viewer_user_id is not None and it.user_id == viewer_user_id:
             # Strict anti-spoiler invariant: never attach claim info to owner items.
@@ -869,7 +925,8 @@ def build_wishlist_payload(
             .order_by(GiftList.name.asc(), GiftList.id.asc())
         ).all()
         for gl in gl_rows:
-            gl_items = gift_items_by_list.get(gl.id, [])
+            is_uni = bool(getattr(gl, "is_unified", False))
+            gl_items = unified_gift_items if is_uni else gift_items_by_list.get(gl.id, [])
             gift_lists_out.append(
                 {
                     "id": gl.id,
@@ -877,6 +934,7 @@ def build_wishlist_payload(
                     "recipient_name": gl.recipient_name,
                     "public_token": gl.public_token,
                     "allow_claim": bool(gl.allow_claim),
+                    "is_unified": is_uni,
                     "share_url": (
                         f"{worker_base}/?s={gl.public_token}"
                         if (worker_base and gl.public_token)

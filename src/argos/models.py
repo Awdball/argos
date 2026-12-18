@@ -229,6 +229,9 @@ class WatchItem(Base):
         back_populates="watch_item", cascade="all, delete-orphan", uselist=False
     )
     gift_list: Mapped[Optional["GiftList"]] = relationship(back_populates="items")
+    gift_list_memberships: Mapped[List["WatchItemGiftList"]] = relationship(
+        back_populates="watch_item", cascade="all, delete-orphan"
+    )
 
 
 class GiftList(Base):
@@ -244,12 +247,37 @@ class GiftList(Base):
     recipient_name: Mapped[str] = mapped_column(String(120), nullable=False)
     public_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     allow_claim: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_unified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     items: Mapped[List["WatchItem"]] = relationship(back_populates="gift_list")
+    memberships: Mapped[List["WatchItemGiftList"]] = relationship(
+        back_populates="gift_list", cascade="all, delete-orphan"
+    )
+
+
+class WatchItemGiftList(Base):
+    """Many-to-many assignment allowing a WatchItem to be flagged for one or more recipients."""
+
+    __tablename__ = "watch_item_gift_lists"
+    __table_args__ = (
+        UniqueConstraint("watch_item_id", "gift_list_id", name="uq_watch_item_gift_list"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    watch_item_id: Mapped[int] = mapped_column(
+        ForeignKey("watch_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    gift_list_id: Mapped[int] = mapped_column(
+        ForeignKey("gift_lists.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    watch_item: Mapped[WatchItem] = relationship(back_populates="gift_list_memberships")
+    gift_list: Mapped[GiftList] = relationship(back_populates="memberships")
 
 
 class WatchItemShare(Base):

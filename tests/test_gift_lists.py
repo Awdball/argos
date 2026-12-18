@@ -100,3 +100,64 @@ def test_gift_list_crud_and_secret_isolation(client):
     del_res = tc.delete(f"/api/gift-lists/{gl['id']}")
     assert del_res.status_code == 200
     assert tc.get("/api/gift-lists").json() == []
+
+
+def test_unified_and_multi_recipient_gift_lists(client):
+    tc, cfg = client
+
+    ethan = tc.post(
+        "/api/gift-lists",
+        json={"name": "Ethan's List", "recipient_name": "Ethan"},
+    ).json()
+    drake = tc.post(
+        "/api/gift-lists",
+        json={"name": "Drake's List", "recipient_name": "Drake"},
+    ).json()
+    unified = tc.post(
+        "/api/gift-lists",
+        json={"name": "Boys Unified", "recipient_name": "Ethan & Drake", "is_unified": True},
+    ).json()
+    assert unified["is_unified"] is True
+
+    with get_session() as session:
+        owner = session.query(User).first()
+        item_e = WatchItem(user_id=owner.id, name="Ethan Bike", raw_request="Ethan Bike", status="active")
+        item_both = WatchItem(
+            user_id=owner.id,
+            name="Shared Board Game",
+            raw_request="Shared Board Game",
+            wishlist_notes="Family favorite",
+            status="active",
+        )
+        session.add_all([item_e, item_both])
+        session.flush()
+        eid, bid = item_e.id, item_both.id
+
+    assert tc.patch(f"/api/items/{eid}", json={"gift_list_ids": [ethan["id"]]}).status_code == 200
+    assert (
+        tc.patch(f"/api/items/{bid}", json={"gift_list_ids": [ethan["id"], drake["id"]]}).status_code
+        == 200
+    )
+
+    with get_session() as session:
+        gl_e = session.get(GiftList, ethan["id"])
+        gl_d = session.get(GiftList, drake["id"])
+        gl_u = session.get(GiftList, unified["id"])
+
+        snap_e = build_gift_list_snapshot(session, gl_e)
+        snap_d = build_gift_list_snapshot(session, gl_d)
+        snap_u = build_gift_list_snapshot(session, gl_u)
+
+        assert {i["id"] for i in snap_e["items"]} == {eid, bid}
+        assert {i["id"] for i in snap_d["items"]} == {bid}
+        assert {i["id"] for i in snap_u["items"]} == {eid, bid}
+
+        both_entry = next(i for i in snap_u["items"] if i["id"] == bid)
+        assert both_entry["recipients"] == ["Ethan", "Drake"]
+        assert both_entry["wishlist_notes"].startswith("[For: Ethan & Drake]")
+
+        owner = session.query(User).first()
+        wl = build_wishlist_payload(session, cfg, viewer_user_id=owner.id)
+        uni_payload = next(g for g in wl["gift_lists"] if g["id"] == unified["id"])
+        assert {i["id"] for i in uni_payload["items"]} == {eid, bid}
+
