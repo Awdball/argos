@@ -16,7 +16,10 @@ from argos.providers.browser_utils import (
     BROWSER_LOCK,
     get_async_playwright,
     is_browser_available,
+    record_browser_domain_challenge,
+    record_browser_domain_success,
     stealth_browser_session,
+    wait_or_check_browser_domain,
 )
 from argos.providers.registry import register_provider
 
@@ -219,7 +222,10 @@ class TargetBrowserProvider(BaseProvider):
     async def search(self, watch_item: WatchItem, settings: Settings) -> ProviderResult:
         if not self.is_configured(settings):
             return ProviderResult(error="target_browser disabled or CDP unavailable")
-        queries = (watch_item.search_queries or [watch_item.name])[:2]
+        pace_err = await wait_or_check_browser_domain("target.com")
+        if pace_err:
+            return ProviderResult(error=pace_err)
+        queries = (watch_item.search_queries or [watch_item.name])[:1]
         async_pw, _ = get_async_playwright()
         if async_pw is None:
             return ProviderResult(error="playwright not installed")
@@ -250,6 +256,7 @@ class TargetBrowserProvider(BaseProvider):
                             title = await page.title()
                             body = await page.inner_text("body")
                             if _is_blocked_page(title, body):
+                                record_browser_domain_challenge("target.com")
                                 return ProviderResult(
                                     listings=all_listings,
                                     api_calls=calls,
@@ -264,6 +271,7 @@ class TargetBrowserProvider(BaseProvider):
                                 if lst.external_id not in seen_ids:
                                     seen_ids.add(lst.external_id)
                                     all_listings.append(lst)
+                            record_browser_domain_success("target.com")
                         finally:
                             try:
                                 await asyncio.wait_for(page.close(), timeout=8.0)

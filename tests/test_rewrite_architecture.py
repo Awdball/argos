@@ -466,3 +466,27 @@ async def test_target_browser_parser_and_ocr_fallback(temp_db):
         assert len(ocr_rows) == 1
         assert ocr_rows[0].price_usd == 170.99
         assert ocr_rows[0].provider == "target_browser"
+
+
+@pytest.mark.asyncio
+async def test_adaptive_browser_domain_pacing_and_cooldown(temp_db):
+    from argos.providers.browser_utils import (
+        record_browser_domain_challenge,
+        record_browser_domain_success,
+        wait_or_check_browser_domain,
+    )
+
+    # 3 consecutive successes speed up from default 45s -> 38.2s
+    assert record_browser_domain_success("walmart.com") == 45.0
+    assert record_browser_domain_success("walmart.com") == 45.0
+    faster_gap = record_browser_domain_success("walmart.com")
+    assert faster_gap < 45.0
+
+    # Challenge doubles gap and activates 30m cooldown
+    new_gap, cd_mins = record_browser_domain_challenge("walmart.com")
+    assert new_gap >= faster_gap * 2.0 - 0.1
+    assert cd_mins == 30
+
+    err = await wait_or_check_browser_domain("walmart.com")
+    assert err is not None
+    assert "cooldown" in err
