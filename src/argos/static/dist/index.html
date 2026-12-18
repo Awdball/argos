@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var theme = localStorage.getItem("argos-theme") || "system";
+        if (theme && theme !== "system") {
+          document.documentElement.setAttribute("data-theme", theme);
+        }
+        var lightThemes = { light: 1, "e-ink": 1, parchment: 1 };
+        var scheme = theme === "system" ? "light dark" : lightThemes[theme] ? "light" : "dark";
+        document.querySelector('meta[name="color-scheme"]').content = scheme;
+      } catch (e) {}
+    </script>
+    <title>Argos — Watchlist & Deal Intelligence</title>
+    <script type="module" crossorigin src="/assets/index-CuHpZ2cE.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Dzmi-QSD.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

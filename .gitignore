@@ -10,11 +10,10 @@ venv/
 *.db
 *.sqlite*
 *.log
-dist/
+/dist/
 build/
 *.egg-info/
 .vscode/
 .idea/
 frontend/node_modules/
-src/argos/static/dist/
-extension/dist/
+extension//dist/
