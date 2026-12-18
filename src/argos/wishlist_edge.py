@@ -25,15 +25,36 @@ from argos.scoring import _contains_term, _matches_required_tokens, matches_vari
 logger = logging.getLogger(__name__)
 
 
+_FRIENDLY_DOMAIN_OVERRIDES = {
+    "fidelity.com": "Fidelity",
+    "ugift529.com": "Ugift 529",
+    "vanguard.com": "Vanguard",
+    "schwab.com": "Charles Schwab",
+    "target.com": "Target",
+    "walmart.com": "Walmart",
+    "amazon.com": "Amazon",
+    "bestbuy.com": "Best Buy",
+    "lego.com": "LEGO",
+    "loaded.com": "Loaded",
+}
+_STRIP_SUBDOMAINS = frozenset({"www", "go", "shop", "store", "app", "m", "my", "donate", "gift", "secure"})
+
+
 def _friendly_retailer_name(url: str, raw_name: str, tr_map: Dict[str, str]) -> str:
     dom = domain_of(url)
     if dom and dom in tr_map:
         return tr_map[dom]
     clean = (raw_name or "").strip()
-    if clean and clean.lower() not in ("msrp_induction", "web", "universal_retail", "bestbuy_browser", "costco_browser") and not clean.lower().startswith("www."):
+    if clean and clean.lower() not in ("msrp_induction", "web", "universal_retail", "bestbuy_browser", "costco_browser", "walmart_browser", "target_browser") and not clean.lower().startswith("www."):
         return clean
     if dom:
-        stem = dom.split(".")[0]
+        parts = [p for p in dom.split(".") if p]
+        while len(parts) > 2 and parts[0] in _STRIP_SUBDOMAINS:
+            parts.pop(0)
+        base_dom = ".".join(parts)
+        if base_dom in _FRIENDLY_DOMAIN_OVERRIDES:
+            return _FRIENDLY_DOMAIN_OVERRIDES[base_dom]
+        stem = parts[0] if parts else dom
         return stem.capitalize() if stem else dom
     return clean or "Retailer"
 

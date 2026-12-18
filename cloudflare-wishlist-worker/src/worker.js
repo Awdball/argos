@@ -407,7 +407,9 @@ export async function handleRequest(request, env) {
               const primaryOpt = safeOpts[0] || null;
               const buyHref = primaryOpt ? primaryOpt.url : "";
               const retailPrice = (primaryOpt && primaryOpt.price != null ? primaryOpt.price : item.current_price_usd) ?? item.retail_baseline_usd;
-              const retailerLabel = primaryOpt ? `Open at ${primaryOpt.name}` : "View product";
+              const retailerLabel = primaryOpt
+                ? (item.watch_mode === "wishlist_only" ? `Visit ${primaryOpt.name}` : `Open at ${primaryOpt.name}`)
+                : "View product";
               const otherOpts = safeOpts.length > 1 ? safeOpts : [];
               const pickerHtml = otherOpts.length
                 ? `<details class="alt-retailers">

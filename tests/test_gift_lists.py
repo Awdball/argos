@@ -283,3 +283,8 @@ def test_wishlist_only_529_fund_link_skips_research(client):
         assert snap["items"][0]["buy_url"] == "https://www.ugift529.com/read/example-code"
         assert snap["items"][0]["wishlist_notes"] == "Any contribution toward college savings!"
 
+    from argos.wishlist_edge import _friendly_retailer_name
+
+    assert _friendly_retailer_name("https://go.fidelity.com/abc", "", {}) == "Fidelity"
+    assert _friendly_retailer_name("https://www.target.com/p/123", "", {}) == "Target"
+
