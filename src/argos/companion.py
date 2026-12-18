@@ -37,7 +37,7 @@ from argos.specs import (
 )
 
 _SECONDHAND_PROVIDERS = {"craigslist", "ebay", "facebook_browser"}
-_RETAIL_PROVIDERS = {"universal_retail", "woot", "slickdeals", "bestbuy_browser", "costco_browser", "walmart_browser"}
+_RETAIL_PROVIDERS = {"universal_retail", "woot", "slickdeals", "bestbuy_browser", "costco_browser", "walmart_browser", "target_browser"}
 
 
 def _is_listing_suppressed(lst: Listing, now_dt=None) -> bool:

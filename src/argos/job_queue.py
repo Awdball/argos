@@ -15,7 +15,7 @@ from argos.models import JobQueue, utcnow
 
 logger = logging.getLogger(__name__)
 
-BROWSER_PROVIDERS = frozenset({"facebook_browser", "bestbuy_browser", "costco_browser", "walmart_browser"})
+BROWSER_PROVIDERS = frozenset({"facebook_browser", "bestbuy_browser", "costco_browser", "walmart_browser", "target_browser"})
 
 
 def default_worker_id(role: str) -> str:

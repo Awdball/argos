@@ -121,6 +121,59 @@ async def _post_chat_request(
     return extract_json_object(content)
 
 
+async def chat_vision_json(
+    system_prompt: str,
+    user_prompt: str,
+    png_bytes: bytes,
+    settings: Settings,
+    timeout_seconds: int = 25,
+) -> Optional[dict[str, Any]]:
+    """Send a PNG screenshot + prompt to an OpenAI-compatible multimodal endpoint for OCR/extraction."""
+    import base64
+
+    target = resolve_ai_target(settings, feature=ACTIVE_AI_FEATURE.get())
+    if target is None or target.api_format == "ollama":
+        fb = resolve_ai_fallback_target(
+            settings,
+            exclude_endpoint_id=target.endpoint_id if target else "",
+            feature=ACTIVE_AI_FEATURE.get(),
+        )
+        if fb is not None:
+            target = fb
+    if target is None or not png_bytes:
+        return None
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    base = target.base_url.rstrip("/")
+    headers: dict[str, str] = {}
+    if target.api_key:
+        headers["Authorization"] = f"Bearer {target.api_key}"
+    url = f"{base}/chat/completions"
+    payload: dict[str, Any] = {
+        "model": target.model,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        return extract_json_object(content)
+    except Exception as exc:
+        logger.warning("AI chat_vision_json failed (%s): %s", target.model, exc)
+        return None
+
+
 async def chat_json(
     system_prompt: str,
     user_prompt: str,

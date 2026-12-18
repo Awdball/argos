@@ -431,3 +431,38 @@ def test_walmart_browser_parser_and_routing():
     assert parsed[0].external_id == "123456789"
     assert parsed[0].price_usd == 170.0
     assert parsed[0].url == "https://www.walmart.com/ip/LEGO-Icons-Back-to-the-Future-Time-Machine-10300/123456789"
+
+
+@pytest.mark.asyncio
+async def test_target_browser_parser_and_ocr_fallback(temp_db):
+    from argos.providers.registry import select_providers_for_item
+    from argos.providers.target_browser import extract_target_listings_via_ocr, parse_target_cards
+
+    assert queue_for_provider("target_browser") == "browser"
+    provs = select_providers_for_item("lego", "LEGO Icons Back to the Future Time Machine 10300")
+    assert "target_browser" in provs
+
+    cards = [
+        {
+            "href": "/p/lego-icons-back-to-the-future-time-machine-10300/-/A-84292116#lnk=sametab",
+            "text": "LEGO Icons Back to the Future Time Machine 10300\n$170.99\nReg $199.99",
+            "img": "https://target.scene7.com/is/image/Target/GUEST_123",
+        },
+        {
+            "href": "/p/lego-out-of-stock/-/A-11111111",
+            "text": "LEGO Out of Stock\nOut of stock\n$49.99",
+            "img": "",
+        },
+    ]
+    parsed = parse_target_cards(cards)
+    assert len(parsed) == 1
+    assert parsed[0].provider == "target_browser"
+    assert parsed[0].external_id == "84292116"
+    assert parsed[0].price_usd == 170.99
+
+    fake_ocr = {"items": [{"title": "LEGO Icons Back to the Future Time Machine 10300", "price_usd": 170.99, "in_stock": True}]}
+    with patch("argos.providers.target_browser.chat_vision_json", new=AsyncMock(return_value=fake_ocr)):
+        ocr_rows = await extract_target_listings_via_ocr(b"fakepng", "https://www.target.com/s?searchTerm=LEGO+10300", "LEGO 10300", temp_db)
+        assert len(ocr_rows) == 1
+        assert ocr_rows[0].price_usd == 170.99
+        assert ocr_rows[0].provider == "target_browser"

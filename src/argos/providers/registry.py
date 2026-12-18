@@ -34,6 +34,7 @@ def load_all_providers() -> None:
         salterracing,
         slickdeals,
         stock_page,
+        target_browser,
         universal_retail,
         walmart_browser,
         woot,
