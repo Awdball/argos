@@ -1,5 +1,6 @@
 """Lightweight async Ollama OpenAI-compatible client with thinking-tag stripping."""
 
+import asyncio
 import json
 import logging
 import re
@@ -90,11 +91,30 @@ async def _post_chat_request(
         ],
     }
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-        if resp.status_code == 400:
-            # Retry once without response_format for strict OpenAI-compat servers.
-            payload.pop("response_format", None)
+        resp = None
+        for attempt in range(4):
             resp = await client.post(url, json=payload, headers=headers)
+            if resp.status_code == 400 and "response_format" in payload:
+                # Retry once without response_format for strict OpenAI-compat servers.
+                payload.pop("response_format", None)
+                resp = await client.post(url, json=payload, headers=headers)
+            if resp.status_code in (429, 503) and attempt < 3:
+                retry_hdr = resp.headers.get("Retry-After", "")
+                try:
+                    wait_s = min(20.0, max(2.0, float(retry_hdr)))
+                except (TypeError, ValueError):
+                    wait_s = 3.0 * (2**attempt)
+                logger.info(
+                    "AI endpoint %s returned %s; retrying in %.1fs (attempt %d/3)",
+                    target.endpoint_id,
+                    resp.status_code,
+                    wait_s,
+                    attempt + 1,
+                )
+                await asyncio.sleep(wait_s)
+                continue
+            break
+        assert resp is not None
         resp.raise_for_status()
         data = resp.json()
     content = data["choices"][0]["message"]["content"]

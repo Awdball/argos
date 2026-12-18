@@ -331,3 +331,12 @@ def test_compound_model_and_hardware_vs_media_guards(temp_db):
     )
     ev_game = evaluate_listing(game_listing, game_watch, temp_db)
     assert ev_game.passed
+
+
+def test_fallback_research_plan_never_invents_300_baseline():
+    from argos.inductor import _fallback_research_plan
+
+    plan = _fallback_research_plan("Lego Woodland Mushrooms 11505", [], [], [])
+    assert plan["retail_baseline_usd"] is None
+    assert plan["new_deal_target_usd"] is None
+    assert plan["used_deal_target_usd"] is None

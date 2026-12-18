@@ -278,12 +278,19 @@ def resolve_ai_fallback_target(
         ep
         for ep in cfg.get("endpoints", [])
         if ep.get("id") != exclude_endpoint_id
-        and str(ep.get("api_key") or "").strip()
+        and str(ep.get("base_url") or "").strip()
+        and str(ep.get("model") or "").strip()
         and (not feature or (ep.get("authorized_features") or {}).get(feature, True))
     ]
     if not candidates:
         return None
-    candidates.sort(key=lambda e: (0 if "gemini" in str(e.get("id", "")).lower() else 1, e.get("id", "")))
+    candidates.sort(
+        key=lambda e: (
+            0 if "gemini" in str(e.get("id", "")).lower() else 1,
+            0 if str(e.get("api_key") or "").strip() else 1,
+            e.get("id", ""),
+        )
+    )
     ep = candidates[0]
     base_url = str(ep.get("base_url") or "").strip().rstrip("/")
     model = str(ep.get("model") or "").strip()

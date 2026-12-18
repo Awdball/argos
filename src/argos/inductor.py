@@ -171,13 +171,22 @@ def _fallback_research_plan(
         if c.get("price_usd"):
             used_prices.append(float(c["price_usd"]))
 
-    retail_baseline = round(statistics.median(retail_prices), 2) if retail_prices else 300.0
-    new_target = round(retail_baseline * 0.85, 2)
-    used_target = (
-        round(min(retail_baseline * 0.65, statistics.median(used_prices) * 0.9), 2)
-        if used_prices
-        else round(retail_baseline * 0.60, 2)
-    )
+    if retail_prices:
+        retail_baseline: Optional[float] = round(statistics.median(retail_prices), 2)
+    elif used_prices:
+        retail_baseline = round(statistics.median(used_prices) * 1.35, 2)
+    else:
+        retail_baseline = None
+
+    new_target = round(retail_baseline * 0.85, 2) if retail_baseline is not None else None
+    if used_prices and retail_baseline is not None:
+        used_target: Optional[float] = round(min(retail_baseline * 0.65, statistics.median(used_prices) * 0.9), 2)
+    elif used_prices:
+        used_target = round(statistics.median(used_prices) * 0.9, 2)
+    elif retail_baseline is not None:
+        used_target = round(retail_baseline * 0.60, 2)
+    else:
+        used_target = None
 
     tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]{2,}", short_q)[:3]]
     trusted = []
@@ -213,6 +222,8 @@ def _fallback_research_plan(
         "trusted_retailers": trusted,
         "induction_summary": (
             f"Baseline ~${retail_baseline:.0f}; targeting <=${new_target:.0f} new / <=${used_target:.0f} used."
+            if retail_baseline is not None and new_target is not None and used_target is not None
+            else "No live retail baseline found yet; awaiting price research."
         ),
     }
 
@@ -515,6 +526,16 @@ async def _stage3_research_msrp_and_targets(
             filtered_prices.extend(live_page_prices)
             if not msrp_source_url:
                 msrp_source_url = live_url
+
+    if not filtered_prices:
+        broad_hits = await search_web(f"{canonical_name} price", settings, max_results=6)
+        if broad_hits:
+            retail_hits = retail_hits + [
+                h for h in broad_hits if h.get("url") not in {r.get("url") for r in retail_hits}
+            ]
+            filtered_prices, msrp_source_url = _filter_msrp_outliers(
+                retail_hits, canonical_name, part_number
+            )
 
     sys_prompt = (
         "You are Argos, an expert deal-pricing analyst. Given a validated product, its sector, "
@@ -897,8 +918,16 @@ async def induct_item(
             item.last_stock_state = initial_stock_state
             item.structured_spec = structured_spec
             item.induction_summary = str(plan.get("induction_summary") or "")
-            item.research_status = "ready"
-            item.research_error = ""
+            item.research_status = (
+                "failed"
+                if (mode == "deal" and retail_baseline is None and not plan.get("_has_real_evidence", True))
+                else "ready"
+            )
+            item.research_error = (
+                "Could not determine retail baseline (no live retail prices found); click Re-research to retry."
+                if item.research_status == "failed"
+                else ""
+            )
             if image_meta.get("image_url") or image_meta.get("image_data"):
                 item.image_url = str(image_meta.get("image_url") or "")
                 item.image_data = image_meta.get("image_data")
