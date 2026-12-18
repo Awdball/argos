@@ -401,3 +401,33 @@ def test_pc_steam_platform_guard_and_loaded_retailer(temp_db):
     )
     ev_ok = evaluate_listing(loaded_ver, dlc_watch, temp_db)
     assert ev_ok.passed
+
+
+def test_walmart_browser_parser_and_routing():
+    from argos.providers.registry import select_providers_for_item
+    from argos.providers.walmart_browser import parse_walmart_cards
+
+    assert queue_for_provider("walmart_browser") == "browser"
+    provs = select_providers_for_item("lego", "LEGO Icons Back to the Future Time Machine 10300")
+    assert "walmart_browser" in provs
+
+    cards = [
+        {
+            "href": "/ip/LEGO-Icons-Back-to-the-Future-Time-Machine-10300/123456789?athbdg=L1600",
+            "id": "123456789",
+            "text": "Sponsored\nLEGO Icons Back to the Future Time Machine 10300\nCurrent price is $170.00\n$170.00\nWas $199.99",
+            "img": "https://i5.walmartimages.com/test.jpg",
+        },
+        {
+            "href": "/ip/Sold-Out-Set/999999999",
+            "id": "999999999",
+            "text": "LEGO Sold Out Set\nOut of stock\n$99.99",
+            "img": "",
+        },
+    ]
+    parsed = parse_walmart_cards(cards)
+    assert len(parsed) == 1
+    assert parsed[0].provider == "walmart_browser"
+    assert parsed[0].external_id == "123456789"
+    assert parsed[0].price_usd == 170.0
+    assert parsed[0].url == "https://www.walmart.com/ip/LEGO-Icons-Back-to-the-Future-Time-Machine-10300/123456789"

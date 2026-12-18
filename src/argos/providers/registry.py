@@ -35,6 +35,7 @@ def load_all_providers() -> None:
         slickdeals,
         stock_page,
         universal_retail,
+        walmart_browser,
         woot,
     )
 

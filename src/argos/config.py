@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     enable_facebook_browser: bool = True
     enable_bestbuy_browser: bool = True
     enable_costco_browser: bool = True
+    enable_walmart_browser: bool = True
     facebook_city_slug: str = "dallas"
     facebook_storage_state_path: str = ""
     chromium_cdp_url: str = ""
