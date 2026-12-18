@@ -83,7 +83,9 @@ def parse_walmart_cards(cards: List[Dict[str, Any]]) -> List[RawListing]:
             ln.strip()
             for ln in text.splitlines()
             if ln.strip()
-            and ln.strip().lower() not in ("sponsored", "add", "options", "pickup", "delivery", "shipping")
+            and ln.strip().lower()
+            not in ("sponsored", "add", "options", "pickup", "delivery", "shipping", "best seller", "popular pick")
+            and "people's carts" not in ln.lower()
         ]
         if not lines:
             continue

@@ -537,6 +537,8 @@ def _enforce_request_variant_guards(
     wants_bare_only = any(p in req_low for p in ("bare tool", "tool only", "tool-only"))
     if not wants_bare_only:
         neg_kws = [k for k in neg_kws if k not in ("battery", "charger", "kit")]
+    if "lego" in combo:
+        neg_kws = [k for k in neg_kws if k not in ("pieces", "pcs")]
 
     plan["required_tokens"] = req_tokens
     plan["negative_keywords"] = neg_kws

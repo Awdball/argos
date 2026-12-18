@@ -93,20 +93,35 @@ def parse_target_cards(cards: List[Dict[str, Any]]) -> List[RawListing]:
             ln.strip()
             for ln in text.splitlines()
             if ln.strip()
-            and ln.strip().lower() not in ("sponsored", "add to cart", "choose options", "shipping", "pickup", "delivery")
+            and ln.strip().lower()
+            not in (
+                "sponsored",
+                "add to cart",
+                "choose options",
+                "shipping",
+                "pickup",
+                "delivery",
+                "highly rated",
+                "best seller",
+                "top rated",
+                "popular pick",
+                "new arrival",
+            )
+            and "bought in last month" not in ln.lower()
         ]
         if not lines:
             continue
 
         title = ""
         for ln in lines:
-            if ln.startswith("$") or ln.lower().startswith(("reg ", "save ", "when purchased", "see low price")):
+            if ln.startswith("$") or ln.lower().startswith(("reg ", "save ", "when purchased", "see low price", "only ", "get it by")):
                 continue
             if len(ln) >= 8:
                 title = ln
                 break
         if not title:
-            title = lines[0]
+            slug = full_url.split("/p/", 1)[1].split("/-/")[0].replace("-", " ").strip().title()
+            title = slug or lines[0]
 
         price_usd: Optional[float] = None
         for ln in lines:

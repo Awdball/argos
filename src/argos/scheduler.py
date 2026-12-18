@@ -318,6 +318,7 @@ def enforce_top_deals_cap(session: Session, item: WatchItem, now: datetime) -> s
         .where(
             Listing.watch_item_id == item.id,
             Listing.state.in_(("new", "notified")),
+            Listing.provider.in_(("craigslist", "ebay", "facebook_browser", "reddit_classifieds")),
         )
         .order_by(
             Listing.deal_score.desc(),

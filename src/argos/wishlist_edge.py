@@ -94,7 +94,7 @@ def _retail_options_for_public(item: WatchItem, limit: int = 5) -> List[Dict[str
         and lst.provider != "reddit_classifieds"
         and (lst.provider in _RETAIL_PROVIDERS or lst.condition == "new")
         and lst.state != "out_of_stock"
-        and not _is_listing_suppressed(lst, now_dt)
+        and (not _is_listing_suppressed(lst, now_dt) or lst.state == "quiesced_outcompeted")
         and not (lst.deal_reason or "").startswith(_HARD_REJECT_PREFIXES)
         and (lst.url or "").startswith(("https://", "http://"))
         and not is_non_retail_source_url(lst.url or "")
