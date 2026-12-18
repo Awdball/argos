@@ -357,3 +357,47 @@ def test_retailer_domain_and_benchmark_outlier_guards():
     merged = _merge_default_retailers([], "general", "LEGO Icons Back to the Future Time Machine 10300")
     domains = {r["domain"] for r in merged}
     assert {"target.com", "walmart.com", "amazon.com", "lego.com"}.issubset(domains)
+
+
+def test_pc_steam_platform_guard_and_loaded_retailer(temp_db):
+    from argos.inductor import _merge_default_retailers
+    from argos.providers.registry import select_providers_for_item
+
+    provs = select_providers_for_item("electronics", "Jurassic World Evolution 3: Rebirth Expansion PC - DLC Key For STEAM")
+    assert "facebook_browser" not in provs
+    assert "craigslist" not in provs
+    assert "universal_retail" in provs
+
+    steam_trs = _merge_default_retailers([], "electronics", "Jurassic World Evolution 3: Rebirth Expansion PC - DLC Key For STEAM")
+    steam_doms = {r["domain"] for r in steam_trs}
+    assert {"loaded.com", "store.steampowered.com", "fanatical.com"}.issubset(steam_doms)
+
+    dlc_watch = WatchItem(
+        name="Jurassic World Evolution 3: Rebirth Expansion PC - DLC Key For STEAM",
+        raw_request="Jurassic World Evolution 3: Rebirth Expansion PC - DLC Key For STEAM",
+        category="pc_gaming",
+        retail_baseline_usd=29.99,
+        new_deal_target_usd=24.99,
+    )
+    ps5_ver = RawListing(
+        provider="universal_retail",
+        external_id="ps5_jwe",
+        url="https://bestbuy.com/jwe3-ps5",
+        title="Jurassic World Evolution 3 PS5 Edition",
+        price_usd=22.0,
+        condition="new",
+    )
+    ev_ps5 = evaluate_listing(ps5_ver, dlc_watch, temp_db)
+    assert not ev_ps5.passed
+    assert ev_ps5.reason.startswith("wrong_platform:")
+
+    loaded_ver = RawListing(
+        provider="universal_retail",
+        external_id="loaded_jwe",
+        url="https://www.loaded.com/jurassic-world-evolution-3-rebirth-pc-steam",
+        title="Jurassic World Evolution 3 Rebirth Expansion PC Steam Key",
+        price_usd=21.99,
+        condition="new",
+    )
+    ev_ok = evaluate_listing(loaded_ver, dlc_watch, temp_db)
+    assert ev_ok.passed

@@ -107,6 +107,21 @@ _VERTICAL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "pc_gaming",
+        (
+            "steam",
+            "steam key",
+            "dlc",
+            "pc key",
+            "cd key",
+            "epic games",
+            "gog",
+            "pc game",
+            "expansion pc",
+            "loaded.com",
+        ),
+    ),
+    (
         "electronics",
         (
             "electronic",
@@ -178,6 +193,8 @@ def select_providers_for_item(
         if name == "stock_page":
             if has_watch_url:
                 selected.append(name)
+            continue
+        if vertical == "pc_gaming" and name in ("craigslist", "facebook_browser", "costco_browser"):
             continue
         cap = prov.capabilities
         if vertical in cap.excluded_categories:

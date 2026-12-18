@@ -59,13 +59,20 @@ DEFAULT_RETAILERS_BY_CATEGORY: Dict[str, List[Dict[str, Any]]] = {
         {"name": "Walmart", "domain": "walmart.com", "notes": "Major gaming retailer.", "uncommon": False},
         {"name": "Amazon", "domain": "amazon.com", "notes": "Major online gaming retailer.", "uncommon": False},
     ],
+    "pc_gaming": [
+        {"name": "Steam", "domain": "store.steampowered.com", "notes": "Official Steam PC storefront.", "uncommon": False},
+        {"name": "Loaded", "domain": "loaded.com", "notes": "Trusted PC & Steam game key retailer.", "uncommon": False},
+        {"name": "Humble Bundle", "domain": "humblebundle.com", "notes": "Authorized Steam key store.", "uncommon": False},
+        {"name": "Fanatical", "domain": "fanatical.com", "notes": "Authorized Steam key store.", "uncommon": False},
+        {"name": "Green Man Gaming", "domain": "greenmangaming.com", "notes": "Authorized Steam key store.", "uncommon": False},
+    ],
 }
 
 
 def _merge_default_retailers(
     trusted_retailers: List[Any], category: str, item_text: str = ""
 ) -> List[Dict[str, Any]]:
-    """Ensure curated category retailer targets (e.g., target.com, lego.com) are included."""
+    """Ensure curated category retailer targets (e.g., target.com, lego.com, loaded.com) are included."""
     merged: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for tr in trusted_retailers:
@@ -78,12 +85,25 @@ def _merge_default_retailers(
         merged.append({**tr, "domain": dom})
 
     text_lc = (item_text or "").lower()
+    is_pc_steam = any(k in text_lc for k in ("steam", "pc - dlc", "pc key", "cd key", "epic games", "gog"))
     if "lego" in text_lc and "lego.com" not in seen:
         seen.add("lego.com")
         merged.append({"name": "LEGO", "domain": "lego.com", "notes": "Official LEGO store.", "uncommon": False})
     if any(k in text_lc for k in ("lego", "toy", "nerf", "barbie", "hot wheels", "pokemon")) and "target.com" not in seen:
         seen.add("target.com")
         merged.append({"name": "Target", "domain": "target.com", "notes": "Major toy & LEGO retailer.", "uncommon": False})
+    if is_pc_steam:
+        for dom, name, notes in (
+            ("store.steampowered.com", "Steam", "Official Steam PC storefront."),
+            ("loaded.com", "Loaded", "Trusted PC & Steam game key retailer."),
+            ("humblebundle.com", "Humble Bundle", "Authorized Steam key store."),
+            ("fanatical.com", "Fanatical", "Authorized Steam key store."),
+            ("greenmangaming.com", "Green Man Gaming", "Authorized Steam key store."),
+        ):
+            if dom not in seen:
+                seen.add(dom)
+                merged.append({"name": name, "domain": dom, "notes": notes, "uncommon": False})
+        return merged
 
     for default_tr in DEFAULT_RETAILERS_BY_CATEGORY.get(category.lower(), []):
         dom = default_tr["domain"]
@@ -1009,6 +1029,11 @@ async def induct_item(
             for p in _extract_prices_from_text(
                 f"{hit.get('title', '')} {hit.get('snippet', '')}"
             )[:1]:
+                hit_text_lc = f"{hit.get('title', '')} {hit_url}".lower()
+                if any(k in f"{item_name} {raw_request}".lower() for k in ("steam", "pc - dlc", "pc key")) and any(
+                    c in hit_text_lc for c in ("ps5", "ps4", "playstation", "xbox", "nintendo switch")
+                ) and "pc" not in hit_text_lc and "steam" not in hit_text_lc:
+                    continue
                 if retail_baseline and retail_baseline > 0 and (p < retail_baseline * 0.25 or p > retail_baseline * 3.0):
                     continue
                 session.add(

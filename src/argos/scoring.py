@@ -374,6 +374,28 @@ def _check_hardware_vs_media_guard(title_lc: str, hay: str, item_text_lc: str) -
     return None
 
 
+_PC_PLATFORM_RE = re.compile(
+    r"\b(?:steam|steam\s*key|pc\s*key|cd\s*key|pc\s*-\s*dlc|epic\s*games|gog|pc\s*download|for\s+steam|pc\s+game)\b"
+)
+_CONSOLE_PLATFORM_RE = re.compile(
+    r"\b(ps5|ps4|playstation\s*[45]?|xbox(?:\s*(?:one|series\s*[xs]))?|nintendo\s*switch|switch\s*2)\b"
+)
+
+
+def _check_gaming_platform_guard(title_lc: str, hay: str, item_text_lc: str) -> Optional[str]:
+    """Reject console versions when a PC/Steam game/DLC is wanted, and vice versa."""
+    wants_pc = bool(_PC_PLATFORM_RE.search(item_text_lc) or re.search(r"\bpc\b", item_text_lc))
+    wants_console = bool(_CONSOLE_PLATFORM_RE.search(item_text_lc))
+    if wants_pc and not wants_console:
+        m_con = _CONSOLE_PLATFORM_RE.search(title_lc or hay)
+        if m_con and not re.search(r"\b(?:pc|steam)\b", title_lc or hay):
+            return f"wrong_platform:{m_con.group(1).strip()}"
+    elif wants_console and not wants_pc:
+        if _PC_PLATFORM_RE.search(title_lc or hay) and not _CONSOLE_PLATFORM_RE.search(title_lc or hay):
+            return "wrong_platform:pc_steam"
+    return None
+
+
 def _check_authenticity_guards(hay: str, item_text_lc: str) -> Optional[str]:
     """Reject non-genuine clones, 'style' replicas, and 'for <brand>' knock-offs."""
     wants_clone = any(
@@ -616,6 +638,10 @@ def evaluate_listing(
         hw_err = _check_hardware_vs_media_guard(title.lower(), hay, item_text_lc)
         if hw_err:
             return EvaluationResult(False, landed, 0.0, hw_err)
+
+        plat_err = _check_gaming_platform_guard(title.lower(), hay, item_text_lc)
+        if plat_err:
+            return EvaluationResult(False, landed, 0.0, plat_err)
 
         for neg in item.negative_keywords or []:
             if _contains_term(hay, str(neg)):

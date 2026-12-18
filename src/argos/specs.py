@@ -43,6 +43,7 @@ HARD_REJECT_REASON_PREFIXES = (
     "server_or_ecc_memory:",
     "missing_compound_model:",
     "media_or_game_not_hardware:",
+    "wrong_platform:",
     "condition_below_floor:",
 )
 
