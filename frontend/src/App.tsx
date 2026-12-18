@@ -69,6 +69,7 @@ export function App() {
   const [resetToken, setResetToken] = useState<string | undefined>(loc.resetToken);
   const [filterText, setFilterText] = useState("");
   const [ownerFilter, setOwnerFilter] = useState<"mine" | "all">("mine");
+  const [recipientFilter, setRecipientFilter] = useState<"all" | "mine" | "gifts">("all");
   const [sortBy, setSortBy] = useState<"newest" | "deals" | "name">("newest");
   const [selectedItem, setSelectedItem] = useState<{ item: WatchItemView; wishlistReadOnly: boolean } | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -304,6 +305,19 @@ export function App() {
     }
   }
 
+  async function assignGiftListQuick(item: WatchItemView, giftListId: number | null) {
+    try {
+      await apiJson(`/api/items/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ gift_list_id: giftListId }),
+      });
+      notify(giftListId ? "Assigned to gift list." : "Moved back to personal watches.");
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to assign gift list");
+    }
+  }
+
   async function handleListingFeedback(listingId: number, action: string) {
     // Only optimistically remove pruning/quiescing actions; "great_deal" confirms without hiding
     if (action !== "great_deal") {
@@ -377,6 +391,8 @@ export function App() {
   const visibleItems = (dashboard?.items || [])
     .filter((it) => {
       if (ownerFilter === "mine" && auth.user && it.user_id !== auth.user.id) return false;
+      if (recipientFilter === "mine" && it.gift_list_id) return false;
+      if (recipientFilter === "gifts" && !it.gift_list_id) return false;
       if (filterText.trim()) {
         const q = filterText.trim().toLowerCase();
         return (
@@ -815,6 +831,20 @@ export function App() {
                     <option value="name">Name (A–Z)</option>
                   </select>
                 </div>
+                {(dashboard?.gift_lists?.length || 0) > 0 ? (
+                  <div className="inline-field">
+                    <label htmlFor="recipient-scope">For:</label>
+                    <select
+                      id="recipient-scope"
+                      value={recipientFilter}
+                      onChange={(e) => setRecipientFilter(e.target.value as "all" | "mine" | "gifts")}
+                    >
+                      <option value="all">All</option>
+                      <option value="mine">For Me</option>
+                      <option value="gifts">Gifts for Others</option>
+                    </select>
+                  </div>
+                ) : null}
                 {(dashboard?.users.length || 0) > 1 ? (
                   <div className="inline-field">
                     <label htmlFor="owner-scope">Scope:</label>
@@ -847,8 +877,14 @@ export function App() {
                   const topDealHref = topDeal ? safeHref(topDeal.url) : undefined;
                   const stockHref = item.watch_mode === "in_stock" ? safeHref(item.watch_url) : undefined;
                   const isHighlighted = item.id === liveJustAdded?.id;
+                  const isGift = Boolean(item.gift_list_id);
                   return (
-                    <article key={item.id} className={`watch-card${isHighlighted ? " watch-card-recent" : ""}`}>
+                    <article
+                      key={item.id}
+                      className={`watch-card${isHighlighted ? " watch-card-recent" : ""}${
+                        isGift ? " watch-card--gift" : ""
+                      }`}
+                    >
                       <div className="watch-card-top">
                         <img
                           src={item.image_endpoint}
@@ -886,7 +922,12 @@ export function App() {
                                   : "Stock Watch"}
                               </span>
                             ) : null}
-                            {item.is_wishlisted ? <span className="badge">Wishlist</span> : null}
+                            {item.is_wishlisted && !item.gift_list_id ? <span className="badge">Wishlist</span> : null}
+                            {item.gift_list_id ? (
+                              <span className="badge badge-gift">
+                                Gift: {item.gift_recipient_name || item.gift_list_name || "Other"}
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -998,15 +1039,17 @@ export function App() {
                       <div className="watch-card-actions">
                         {!auth.user || item.user_id === auth.user.id ? (
                           <div className="card-wl-controls">
-                            <label className="checkbox-row">
-                              <input
-                                type="checkbox"
-                                checked={item.is_wishlisted}
-                                onChange={(e) => void updateWishlistQuick(item, e.target.checked)}
-                              />
-                              Wishlist
-                            </label>
-                            {item.is_wishlisted ? (
+                            {!item.gift_list_id ? (
+                              <label className="checkbox-row">
+                                <input
+                                  type="checkbox"
+                                  checked={item.is_wishlisted}
+                                  onChange={(e) => void updateWishlistQuick(item, e.target.checked)}
+                                />
+                                Wishlist
+                              </label>
+                            ) : null}
+                            {item.is_wishlisted && !item.gift_list_id ? (
                               <select
                                 className="card-wl-vis"
                                 aria-label={`Wishlist visibility for ${item.name}`}
@@ -1023,6 +1066,26 @@ export function App() {
                                 <option value="all_users">Everyone</option>
                                 <option value="selected_users">Selected</option>
                                 <option value="private">Private</option>
+                              </select>
+                            ) : null}
+                            {(dashboard?.gift_lists?.length || 0) > 0 ? (
+                              <select
+                                className="card-wl-vis"
+                                aria-label={`Gift recipient for ${item.name}`}
+                                value={item.gift_list_id ? String(item.gift_list_id) : ""}
+                                onChange={(e) =>
+                                  void assignGiftListQuick(
+                                    item,
+                                    e.target.value ? Number(e.target.value) : null
+                                  )
+                                }
+                              >
+                                <option value="">For Me</option>
+                                {(dashboard?.gift_lists || []).map((gl) => (
+                                  <option key={gl.id} value={String(gl.id)}>
+                                    Gift: {gl.recipient_name}
+                                  </option>
+                                ))}
                               </select>
                             ) : null}
                           </div>
@@ -1115,6 +1178,7 @@ export function App() {
       <WatchDetailDialog
         item={activeSelected}
         users={dashboard?.users || []}
+        giftLists={dashboard?.gift_lists || []}
         currentUserId={auth.user?.id}
         readOnlyWishlistMode={Boolean(selectedItem?.wishlistReadOnly)}
         onClose={() => setSelectedItem(null)}

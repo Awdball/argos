@@ -87,6 +87,8 @@ def ensure_schema_migrations(engine: Engine) -> None:
         )
     if "wishlist_notes" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN wishlist_notes TEXT NOT NULL DEFAULT ''")
+    if "gift_list_id" not in cols:
+        statements.append("ALTER TABLE watch_items ADD COLUMN gift_list_id INTEGER")
     json_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
     if "pinned_url" not in cols:
         statements.append("ALTER TABLE watch_items ADD COLUMN pinned_url TEXT NOT NULL DEFAULT ''")

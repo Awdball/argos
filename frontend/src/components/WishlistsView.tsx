@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiJson, formatMoney, safeHref } from "../lib/api";
-import type { WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
+import type { GiftListSummary, WatchItemView, WishlistPayload, WishlistVisibility } from "../types";
 import { HintButton } from "./HintButton";
 import {
   PriceProvenanceTip,
@@ -16,13 +16,16 @@ interface WishlistsViewProps {
 }
 
 export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsViewProps) {
-  const [tab, setTab] = useState<"shared" | "mine">("shared");
+  const [tab, setTab] = useState<"shared" | "mine" | "gifts">("shared");
   const [data, setData] = useState<WishlistPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [defaultVis, setDefaultVis] = useState<WishlistVisibility>("private");
   const [circleIds, setCircleIds] = useState<number[]>([]);
   const [savingCircle, setSavingCircle] = useState(false);
   const [savingPublic, setSavingPublic] = useState(false);
+  const [newGiftName, setNewGiftName] = useState("");
+  const [newGiftRecipient, setNewGiftRecipient] = useState("");
+  const [creatingGift, setCreatingGift] = useState(false);
 
   async function loadWishlists() {
     try {
@@ -79,6 +82,53 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
     }
   }
 
+  async function createGiftList() {
+    const name = newGiftName.trim();
+    const recipient = newGiftRecipient.trim() || name;
+    if (!name) return;
+    setCreatingGift(true);
+    try {
+      await apiJson<GiftListSummary>("/api/gift-lists", {
+        method: "POST",
+        body: JSON.stringify({ name, recipient_name: recipient, allow_claim: true }),
+      });
+      setNewGiftName("");
+      setNewGiftRecipient("");
+      notify(`Created secret gift list "${name}" for ${recipient}.`);
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to create gift list");
+    } finally {
+      setCreatingGift(false);
+    }
+  }
+
+  async function updateGiftList(
+    gl: GiftListSummary,
+    patch: { allow_claim?: boolean; regenerate_token?: boolean }
+  ) {
+    try {
+      await apiJson(`/api/gift-lists/${gl.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      notify(patch.regenerate_token ? `Regenerated share link for "${gl.name}".` : `Updated "${gl.name}".`);
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to update gift list");
+    }
+  }
+
+  async function removeGiftList(gl: GiftListSummary) {
+    try {
+      await apiJson(`/api/gift-lists/${gl.id}`, { method: "DELETE" });
+      notify(`Deleted gift list "${gl.name}".`);
+      await loadWishlists();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to delete gift list");
+    }
+  }
+
   async function updatePublicShare(opts: { enabled: boolean; rotate?: boolean; allow_claim?: boolean }) {
     setSavingPublic(true);
     try {
@@ -125,6 +175,15 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
           onClick={() => setTab("mine")}
         >
           My Wishlist ({data?.mine.length ?? 0})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-gift-lists"
+          aria-selected={tab === "gifts"}
+          onClick={() => setTab("gifts")}
+        >
+          Gift Lists ({data?.gift_lists?.length ?? 0})
         </button>
       </div>
 
@@ -492,6 +551,154 @@ export function WishlistsView({ onOpenItem, notify, refreshSignal }: WishlistsVi
                   </button>
                 </div>
               </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-gift-lists" hidden={tab !== "gifts"}>
+        <div className="panel" style={{ marginBottom: "1rem" }}>
+          <h2 style={{ fontSize: "1.05rem", marginTop: 0 }}>Secret Gift Lists (For Kids &amp; Others)</h2>
+          <p style={{ marginTop: 0, color: "var(--text-muted)", fontSize: "0.88rem" }}>
+            Create separate wishlists for your kids or others using watches from your watchlist. Items assigned to a
+            gift list are hidden from your personal wishlist and circle, and each list gets its own Cloudflare family
+            share link.
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.65rem", alignItems: "end" }}>
+            <div className="field">
+              <label htmlFor="gl-recipient">Recipient Name</label>
+              <input
+                id="gl-recipient"
+                type="text"
+                placeholder="e.g. Leo"
+                value={newGiftRecipient}
+                onChange={(e) => setNewGiftRecipient(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="gl-name">List Title</label>
+              <input
+                id="gl-name"
+                type="text"
+                placeholder="e.g. Leo's Birthday"
+                value={newGiftName}
+                onChange={(e) => setNewGiftName(e.target.value)}
+              />
+            </div>
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={creatingGift || !newGiftName.trim()}
+                onClick={() => void createGiftList()}
+              >
+                {creatingGift ? "Creating..." : "Create Gift List"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {!data?.gift_lists?.length ? (
+          <div className="panel">
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
+              No gift lists yet. Create one above, then assign watches to it from any watch card.
+            </p>
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
+            {data.gift_lists.map((gl) => (
+              <div key={gl.id} className="panel watch-card--gift">
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "0.75rem", alignItems: "center" }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "1.05rem" }}>
+                      {gl.name} <span className="badge badge-gift">For {gl.recipient_name}</span>
+                    </h3>
+                    <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
+                      {(gl.items || []).length} item{(gl.items || []).length === 1 ? "" : "s"}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", alignItems: "center" }}>
+                    <label className="checkbox-row" style={{ marginRight: "0.5rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={gl.allow_claim}
+                        onChange={(e) => void updateGiftList(gl, { allow_claim: e.target.checked })}
+                      />
+                      Allow family claim
+                    </label>
+                    {gl.share_url ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-teal"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(gl.share_url);
+                            notify(`Copied ${gl.recipient_name}'s Cloudflare link.`);
+                          }}
+                        >
+                          Copy Share Link
+                        </button>
+                        <a
+                          className="btn btn-sm"
+                          href={gl.share_url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          Open Link
+                        </a>
+                      </>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void updateGiftList(gl, { regenerate_token: true })}
+                    >
+                      New Link
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void removeGiftList(gl)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+                {gl.share_url ? (
+                  <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--text-muted)", wordBreak: "break-all" }}>
+                    {gl.share_url}
+                  </div>
+                ) : null}
+                {(gl.items || []).length > 0 ? (
+                  <div className="watch-grid" style={{ marginTop: "0.85rem" }}>
+                    {(gl.items || []).map((item) => (
+                      <article key={item.id} className="watch-card watch-card--gift">
+                        <div className="watch-card-top">
+                          <img src={item.image_endpoint} alt="" className="watch-thumb" loading="lazy" />
+                          <div>
+                            <h4 className="watch-title">
+                              <button type="button" onClick={() => onOpenItem(item)}>
+                                {item.name}
+                              </button>
+                            </h4>
+                            <div className="badge-row">
+                              <span className="badge badge-gift">Gift: {gl.recipient_name}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="watch-card-actions">
+                          <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                            Best: {formatMoney(item.best_retail?.price_usd ?? item.retail_baseline_usd)}
+                          </span>
+                          <button type="button" className="btn btn-sm" onClick={() => onOpenItem(item)}>
+                            Inspect
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             ))}
           </div>
         )}

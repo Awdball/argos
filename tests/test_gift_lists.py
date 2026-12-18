@@ -1,0 +1,102 @@
+"""Tests for secret per-recipient GiftLists and Cloudflare snapshot isolation."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from argos.api import create_app
+from argos.companion import build_wishlist_payload
+from argos.config import Settings
+from argos.db import get_session, init_db
+from argos.models import GiftList, User, WatchItem
+from argos.wishlist_edge import build_gift_list_snapshot, build_public_wishlist_snapshot
+
+
+@pytest.fixture
+def client(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'test_gift_lists.db'}"
+    cfg = Settings(
+        database_url=db_url,
+        argos_require_auth=False,
+        cf_wishlist_worker_url="https://argos-wishlists.awdball.workers.dev",
+    )
+    init_db(db_url)
+    app = create_app(settings=cfg, enable_background=False)
+    with TestClient(app) as tc:
+        yield tc, cfg
+
+
+def test_gift_list_crud_and_secret_isolation(client):
+    tc, cfg = client
+
+    # Create a secret gift list for Leo
+    res = tc.post(
+        "/api/gift-lists",
+        json={"name": "Leo's Birthday", "recipient_name": "Leo", "allow_claim": True},
+    )
+    assert res.status_code == 200
+    gl = res.json()
+    assert gl["name"] == "Leo's Birthday"
+    assert gl["recipient_name"] == "Leo"
+    assert gl["share_url"].startswith("https://argos-wishlists.awdball.workers.dev/")
+
+    # Seed two watches: one personal wishlisted, one assigned to Leo's gift list
+    with get_session() as session:
+        owner = session.query(User).first()
+        owner.public_wishlist_token = "owner-tok-1"
+        personal = WatchItem(
+            user_id=owner.id,
+            name="Personal Coffee Grinder",
+            raw_request="Personal Coffee Grinder",
+            is_wishlisted=True,
+            wishlist_visibility="all_users",
+            status="active",
+        )
+        kid_gift = WatchItem(
+            user_id=owner.id,
+            name="Lego Art Love 21214",
+            raw_request="Lego Art Love 21214",
+            is_wishlisted=True,
+            wishlist_visibility="all_users",
+            status="active",
+        )
+        session.add_all([personal, kid_gift])
+        session.flush()
+        personal_id = personal.id
+        kid_gift_id = kid_gift.id
+
+    # Assign kid_gift to Leo's gift list via PATCH
+    patch_res = tc.patch(f"/api/items/{kid_gift_id}", json={"gift_list_id": gl["id"]})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["gift_list_id"] == gl["id"]
+
+    # Verify personal public snapshot excludes kid_gift, and Leo's snapshot includes ONLY kid_gift
+    with get_session() as session:
+        owner = session.query(User).first()
+        gl_row = session.get(GiftList, gl["id"])
+        personal_snap = build_public_wishlist_snapshot(session, owner)
+        assert [i["id"] for i in personal_snap["items"]] == [personal_id]
+
+        kid_snap = build_gift_list_snapshot(session, gl_row)
+        assert kid_snap["owner_name"] == "Leo"
+        assert kid_snap["share_token"] == gl["public_token"]
+        assert [i["id"] for i in kid_snap["items"]] == [kid_gift_id]
+
+        wl_payload = build_wishlist_payload(session, cfg, viewer_user_id=owner.id)
+        assert [i["id"] for i in wl_payload["mine"]] == [personal_id]
+        assert len(wl_payload["gift_lists"]) == 1
+        assert [i["id"] for i in wl_payload["gift_lists"][0]["items"]] == [kid_gift_id]
+
+    # Verify dashboard includes gift_lists and gift_recipient_name
+    dash = tc.get("/api/dashboard").json()
+    assert len(dash["gift_lists"]) == 1
+    kid_card = next(i for i in dash["items"] if i["id"] == kid_gift_id)
+    assert kid_card["gift_recipient_name"] == "Leo"
+
+    # Regenerate token and delete list
+    rot = tc.patch(f"/api/gift-lists/{gl['id']}", json={"regenerate_token": True})
+    assert rot.status_code == 200
+    assert rot.json()["public_token"] != gl["public_token"]
+
+    del_res = tc.delete(f"/api/gift-lists/{gl['id']}")
+    assert del_res.status_code == 200
+    assert tc.get("/api/gift-lists").json() == []

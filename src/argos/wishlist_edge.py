@@ -16,7 +16,7 @@ from argos.companion import (
 )
 from argos.config import Settings
 from argos.db import get_session
-from argos.models import User, WatchItem, utcnow
+from argos.models import GiftList, User, WatchItem, utcnow
 import re
 from urllib.parse import urlparse
 from argos.providers.link_resolver import domain_of, is_non_retail_source_url
@@ -195,24 +195,8 @@ def _best_retail_for_public(item: WatchItem) -> Optional[Dict[str, Any]]:
     }
 
 
-def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, Any]:
-    """Assemble a strictly sanitized public wishlist snapshot containing zero PII/geo."""
-    stmt = (
-        select(WatchItem)
-        .where(
-            WatchItem.user_id == user.id,
-            WatchItem.is_wishlisted.is_(True),
-            WatchItem.status != "archived",
-            WatchItem.wishlist_visibility == "all_users",
-        )
-        .options(
-            selectinload(WatchItem.benchmarks),
-            selectinload(WatchItem.listings),
-            selectinload(WatchItem.claim),
-        )
-        .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
-    )
-    rows = session.scalars(stmt).all()
+def _serialize_public_wishlist_items(rows: List[WatchItem]) -> List[Dict[str, Any]]:
+    """Convert WatchItems into sanitized public wishlist items with zero PII/geo."""
     items_out: List[Dict[str, Any]] = []
     for item in rows:
         options = _retail_options_for_public(item)
@@ -238,14 +222,84 @@ def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, An
                 "claimed": bool(item.claim is not None),
             }
         )
+    return items_out
 
+
+def build_public_wishlist_snapshot(session: Session, user: User) -> Dict[str, Any]:
+    """Assemble a strictly sanitized public wishlist snapshot containing zero PII/geo."""
+    stmt = (
+        select(WatchItem)
+        .where(
+            WatchItem.user_id == user.id,
+            WatchItem.is_wishlisted.is_(True),
+            WatchItem.gift_list_id.is_(None),
+            WatchItem.status != "archived",
+            WatchItem.wishlist_visibility == "all_users",
+        )
+        .options(
+            selectinload(WatchItem.benchmarks),
+            selectinload(WatchItem.listings),
+            selectinload(WatchItem.claim),
+        )
+        .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
+    )
+    rows = session.scalars(stmt).all()
     return {
         "share_token": getattr(user, "public_wishlist_token", "") or "",
         "owner_name": (user.display_name or user.username).strip(),
         "allow_claim": bool(getattr(user, "public_wishlist_allow_claim", True)),
         "updated_at": utcnow().isoformat(),
-        "items": items_out,
+        "items": _serialize_public_wishlist_items(rows),
     }
+
+
+def build_gift_list_snapshot(session: Session, gift_list: GiftList) -> Dict[str, Any]:
+    """Assemble a sanitized public snapshot for a dedicated recipient GiftList."""
+    stmt = (
+        select(WatchItem)
+        .where(
+            WatchItem.gift_list_id == gift_list.id,
+            WatchItem.status != "archived",
+        )
+        .options(
+            selectinload(WatchItem.benchmarks),
+            selectinload(WatchItem.listings),
+            selectinload(WatchItem.claim),
+        )
+        .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
+    )
+    rows = session.scalars(stmt).all()
+    display_owner = (gift_list.recipient_name or gift_list.name or "Gift List").strip()
+    return {
+        "share_token": gift_list.public_token,
+        "owner_name": display_owner,
+        "allow_claim": bool(gift_list.allow_claim),
+        "updated_at": utcnow().isoformat(),
+        "items": _serialize_public_wishlist_items(rows),
+    }
+
+
+async def sync_gift_list_snapshot(gift_list_id: int, settings: Settings) -> bool:
+    """Push a GiftList's sanitized snapshot to Cloudflare Workers KV."""
+    cfg_pair = _worker_cfg(settings)
+    if not cfg_pair:
+        return False
+    worker_url, secret = cfg_pair
+    with get_session() as session:
+        gl = session.get(GiftList, gift_list_id)
+        if not gl or not (gl.public_token or "").strip():
+            return False
+        token = gl.public_token.strip()
+        payload = build_gift_list_snapshot(session, gl)
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.put(
+            f"{worker_url}/api/snapshot/{token}",
+            headers={"Authorization": f"Bearer {secret}"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        return True
 
 
 def _worker_cfg(settings: Settings) -> Optional[tuple[str, str]]:
@@ -328,6 +382,11 @@ async def sync_all_public_wishlists(settings: Settings) -> int:
             for u in session.scalars(select(User).where(User.public_wishlist_token != "")).all()
             if (u.public_wishlist_token or "").strip()
         ]
+        gift_list_ids = [
+            gl.id
+            for gl in session.scalars(select(GiftList).where(GiftList.public_token != "")).all()
+            if (gl.public_token or "").strip()
+        ]
     synced = 0
     for uid in user_ids:
         try:
@@ -335,4 +394,10 @@ async def sync_all_public_wishlists(settings: Settings) -> int:
                 synced += 1
         except Exception as exc:
             logger.warning("Periodic public wishlist sync failed for user %s: %s", uid, exc)
+    for gl_id in gift_list_ids:
+        try:
+            if await sync_gift_list_snapshot(gl_id, settings):
+                synced += 1
+        except Exception as exc:
+            logger.warning("Periodic gift list sync failed for list %s: %s", gl_id, exc)
     return synced

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiJson, formatMoney, formatRelativeTime, safeHref } from "../lib/api";
-import type { UserProfile, WatchItemView, WishlistVisibility } from "../types";
+import type { GiftListSummary, UserProfile, WatchItemView, WishlistVisibility } from "../types";
 import { DealFeedbackStrip } from "./DealFeedbackStrip";
 import { HintButton } from "./HintButton";
 import { NativeDialog } from "./NativeDialog";
@@ -9,6 +9,7 @@ import { PriceProvenanceTip, buildRetailerRowLines } from "./PriceProvenanceTip"
 interface WatchDetailDialogProps {
   item: WatchItemView | null;
   users: UserProfile[];
+  giftLists?: GiftListSummary[];
   currentUserId?: number | null;
   readOnlyWishlistMode?: boolean;
   onClose: () => void;
@@ -20,6 +21,7 @@ interface WatchDetailDialogProps {
 export function WatchDetailDialog({
   item,
   users,
+  giftLists = [],
   currentUserId,
   readOnlyWishlistMode = false,
   onClose,
@@ -38,6 +40,7 @@ export function WatchDetailDialog({
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [vis, setVis] = useState<WishlistVisibility>("private");
   const [wlNotes, setWlNotes] = useState("");
+  const [giftListId, setGiftListId] = useState<string>("");
   const [pinnedUrl, setPinnedUrl] = useState("");
   const [vsGender, setVsGender] = useState("");
   const [vsSize, setVsSize] = useState("");
@@ -64,6 +67,7 @@ export function WatchDetailDialog({
     setIsWishlisted(Boolean(item.is_wishlisted));
     setVis(item.wishlist_visibility || "private");
     setWlNotes(item.wishlist_notes || "");
+    setGiftListId(item.gift_list_id ? String(item.gift_list_id) : "");
     setPinnedUrl(item.pinned_url || "");
     const vs = item.variant_specs || {};
     setVsGender(vs.gender || "");
@@ -109,6 +113,7 @@ export function WatchDetailDialog({
           is_wishlisted: isWishlisted,
           wishlist_visibility: vis,
           wishlist_notes: wlNotes.trim(),
+          gift_list_id: giftListId ? Number(giftListId) : null,
           pinned_url: pinnedUrl.trim(),
           variant_specs: {
             ...(vsGender.trim() ? { gender: vsGender.trim() } : {}),
@@ -442,6 +447,23 @@ export function WatchDetailDialog({
               <label htmlFor="wd-rad">Local Radius (mi)</label>
               <input id="wd-rad" type="number" min={5} max={250} value={radius} onChange={(e) => setRadius(e.target.value)} />
             </div>
+            {giftLists.length > 0 ? (
+              <div className="field">
+                <label htmlFor="wd-gift-list">Who is this for?</label>
+                <select
+                  id="wd-gift-list"
+                  value={giftListId}
+                  onChange={(e) => setGiftListId(e.target.value)}
+                >
+                  <option value="">For Me (Personal)</option>
+                  {giftLists.map((gl) => (
+                    <option key={gl.id} value={String(gl.id)}>
+                      Gift: {gl.recipient_name} ({gl.name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
           </div>
 
           <details style={{ margin: "0.75rem 0", padding: "0.65rem 0.85rem", border: "1px solid var(--border)", borderRadius: "10px" }}>

@@ -1076,3 +1076,15 @@ table.data-table td {
     margin-inline: auto;
   }
 }
+
+.watch-card--gift {
+  border-inline-start: 4px solid #d97706;
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.06), transparent 48%);
+}
+
+.badge-gift {
+  background: rgba(217, 119, 6, 0.16);
+  color: #f59e0b;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  font-weight: 600;
+}

@@ -73,6 +73,7 @@ from argos.image_fetcher import fallback_svg_for_category, fetch_product_image
 from argos.inductor import enqueue_item_research, induct_item, reinduct_item, upsert_provider_gap
 from argos.models import (
     ApiUsageLog,
+    GiftList,
     HermesActivity,
     InviteLink,
     PasswordResetToken,
@@ -101,6 +102,7 @@ from argos.validator import run_full_validation
 from argos.wishlist_edge import (
     delete_public_wishlist_snapshot,
     fetch_edge_claims,
+    sync_gift_list_snapshot,
     sync_public_wishlist_for_user,
 )
 
@@ -252,6 +254,7 @@ class WatchPatchRequest(BaseModel):
     is_wishlisted: Optional[bool] = None
     wishlist_visibility: Optional[str] = None
     wishlist_notes: Optional[str] = None
+    gift_list_id: Optional[int] = None
     pinned_url: Optional[str] = None
     variant_specs: Optional[Dict[str, Any]] = None
     structured_spec: Optional[Dict[str, Any]] = None
@@ -269,6 +272,19 @@ class PublicWishlistShareRequest(BaseModel):
     enabled: bool = True
     rotate: bool = False
     allow_claim: Optional[bool] = None
+
+
+class GiftListCreateRequest(BaseModel):
+    name: str
+    recipient_name: str
+    allow_claim: bool = True
+
+
+class GiftListPatchRequest(BaseModel):
+    name: Optional[str] = None
+    recipient_name: Optional[str] = None
+    allow_claim: Optional[bool] = None
+    regenerate_token: bool = False
 
 
 class WishlistClaimRequest(BaseModel):
@@ -355,6 +371,7 @@ def _serialize_item(item: WatchItem, include_details: bool = False) -> dict:
         "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "gift_list_id": getattr(item, "gift_list_id", None),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "structured_spec": dict(getattr(item, "structured_spec", None) or {}),
@@ -501,6 +518,14 @@ def create_app(
             await sync_public_wishlist_for_user(owner_id, cfg)
         except Exception as exc:
             logger.warning("Public wishlist edge sync failed for user %s: %s", owner_id, exc)
+
+    async def _safe_sync_gift_list(gift_list_id: Optional[int]) -> None:
+        if gift_list_id is None:
+            return
+        try:
+            await sync_gift_list_snapshot(gift_list_id, cfg)
+        except Exception as exc:
+            logger.warning("Gift list edge sync failed for list %s: %s", gift_list_id, exc)
 
     def _serialize_user(u: User, include_token: bool = False) -> dict:
         out = {
@@ -1729,6 +1754,11 @@ def create_app(
             _assert_item_owner_or_admin(item, request)
             updates = body.model_dump(exclude_unset=True)
             viewer_ids = updates.pop("shared_viewer_ids", None)
+            old_gift_list_id = getattr(item, "gift_list_id", None)
+            if "gift_list_id" in updates and updates["gift_list_id"] is not None:
+                gl = session.get(GiftList, int(updates["gift_list_id"]))
+                if not gl or (gl.owner_user_id != item.user_id and not getattr(request.state, "is_admin", False)):
+                    raise HTTPException(status_code=400, detail="Invalid gift_list_id")
             if "wishlist_visibility" in updates:
                 vis = str(updates["wishlist_visibility"] or "private").strip().lower()
                 if vis not in VALID_WISHLIST_VISIBILITIES:
@@ -1749,14 +1779,19 @@ def create_app(
                 set_item_share_viewer_ids(session, item.id, item.user_id, viewer_ids)
             item.updated_at = utcnow()
             owner_id = item.user_id
+            new_gift_list_id = getattr(item, "gift_list_id", None)
             touches_wishlist = any(
-                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "pinned_url", "variant_specs", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
+                k in updates for k in ("is_wishlisted", "wishlist_visibility", "wishlist_notes", "gift_list_id", "pinned_url", "variant_specs", "status", "name", "new_deal_target_usd", "retail_baseline_usd")
             )
             session.flush()
             session.refresh(item)
             serialized = _serialize_item(item, include_details=True)
         if touches_wishlist:
             await _safe_sync_public_wishlist(owner_id)
+            if old_gift_list_id:
+                await _safe_sync_gift_list(old_gift_list_id)
+            if new_gift_list_id and new_gift_list_id != old_gift_list_id:
+                await _safe_sync_gift_list(new_gift_list_id)
         return serialized
 
     @app.post("/api/items/{item_id}/benchmarks")
@@ -2163,6 +2198,127 @@ def create_app(
             session.flush()
         await _safe_sync_public_wishlist(owner_id)
         return {"is_claimed": False, "claim_status": "Available", "claimed_by_me": False}
+
+    def _serialize_gift_list(gl: GiftList, item_count: int = 0) -> dict:
+        worker_base = (cfg.cf_wishlist_worker_url or "").strip().rstrip("/")
+        return {
+            "id": gl.id,
+            "name": gl.name,
+            "recipient_name": gl.recipient_name,
+            "public_token": gl.public_token,
+            "allow_claim": bool(gl.allow_claim),
+            "share_url": f"{worker_base}/{gl.public_token}" if (worker_base and gl.public_token) else "",
+            "item_count": item_count,
+        }
+
+    @app.get("/api/gift-lists")
+    def list_gift_lists(request: Request) -> list:
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            rows = session.scalars(
+                select(GiftList)
+                .where(GiftList.owner_user_id == caller.id)
+                .order_by(GiftList.name.asc(), GiftList.id.asc())
+            ).all()
+            counts = {
+                gid: int(cnt)
+                for gid, cnt in session.execute(
+                    select(WatchItem.gift_list_id, func.count(WatchItem.id))
+                    .where(
+                        WatchItem.user_id == caller.id,
+                        WatchItem.gift_list_id.is_not(None),
+                        WatchItem.status != "archived",
+                    )
+                    .group_by(WatchItem.gift_list_id)
+                ).all()
+            }
+            return [_serialize_gift_list(gl, counts.get(gl.id, 0)) for gl in rows]
+
+    @app.post("/api/gift-lists")
+    async def create_gift_list(body: GiftListCreateRequest, request: Request) -> dict:
+        name = body.name.strip()
+        recipient = body.recipient_name.strip() or name
+        if not name:
+            raise HTTPException(status_code=400, detail="List name is required")
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            gl = GiftList(
+                owner_user_id=caller.id,
+                name=name[:120],
+                recipient_name=recipient[:120],
+                public_token=secrets.token_urlsafe(16),
+                allow_claim=bool(body.allow_claim),
+            )
+            session.add(gl)
+            session.flush()
+            out = _serialize_gift_list(gl, 0)
+            gl_id = gl.id
+        await _safe_sync_gift_list(gl_id)
+        return out
+
+    @app.patch("/api/gift-lists/{list_id}")
+    async def patch_gift_list(list_id: int, body: GiftListPatchRequest, request: Request) -> dict:
+        old_token = ""
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            gl = session.get(GiftList, list_id)
+            if not gl or (gl.owner_user_id != caller.id and not caller.is_admin):
+                raise HTTPException(status_code=404, detail="Gift list not found")
+            if body.name is not None:
+                clean = body.name.strip()
+                if not clean:
+                    raise HTTPException(status_code=400, detail="List name cannot be empty")
+                gl.name = clean[:120]
+            if body.recipient_name is not None:
+                clean_r = body.recipient_name.strip()
+                if not clean_r:
+                    raise HTTPException(status_code=400, detail="Recipient name cannot be empty")
+                gl.recipient_name = clean_r[:120]
+            if body.allow_claim is not None:
+                gl.allow_claim = bool(body.allow_claim)
+            if body.regenerate_token:
+                old_token = gl.public_token
+                gl.public_token = secrets.token_urlsafe(16)
+            gl.updated_at = utcnow()
+            session.flush()
+            cnt = int(
+                session.scalar(
+                    select(func.count(WatchItem.id)).where(
+                        WatchItem.gift_list_id == gl.id, WatchItem.status != "archived"
+                    )
+                )
+                or 0
+            )
+            out = _serialize_gift_list(gl, cnt)
+        if old_token:
+            try:
+                await delete_public_wishlist_snapshot(old_token, cfg)
+            except Exception:
+                pass
+        await _safe_sync_gift_list(list_id)
+        return out
+
+    @app.delete("/api/gift-lists/{list_id}")
+    async def delete_gift_list(list_id: int, request: Request) -> dict:
+        old_token = ""
+        with get_session() as session:
+            caller = _require_caller(request, session)
+            gl = session.get(GiftList, list_id)
+            if not gl or (gl.owner_user_id != caller.id and not caller.is_admin):
+                raise HTTPException(status_code=404, detail="Gift list not found")
+            old_token = gl.public_token
+            assigned = session.scalars(
+                select(WatchItem).where(WatchItem.gift_list_id == gl.id)
+            ).all()
+            for it in assigned:
+                it.gift_list_id = None
+            session.delete(gl)
+        if old_token:
+            try:
+                await delete_public_wishlist_snapshot(old_token, cfg)
+            except Exception:
+                pass
+        return {"deleted": True, "id": list_id}
 
     @app.get("/api/events")
     async def sse_events(request: Request):

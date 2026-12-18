@@ -131,6 +131,17 @@ export interface RetailerMatrixRow {
   observed_at?: string | null;
 }
 
+export interface GiftListSummary {
+  id: number;
+  name: string;
+  recipient_name: string;
+  public_token: string;
+  allow_claim: boolean;
+  share_url: string;
+  item_count?: number;
+  items?: WatchItemView[];
+}
+
 export interface WatchItemView {
   id: number;
   user_id?: number | null;
@@ -164,6 +175,9 @@ export interface WatchItemView {
   is_wishlisted: boolean;
   wishlist_visibility: WishlistVisibility;
   wishlist_notes: string;
+  gift_list_id?: number | null;
+  gift_list_name?: string;
+  gift_recipient_name?: string;
   pinned_url?: string;
   variant_specs?: VariantSpecs;
   structured_spec?: StructuredSpec;
@@ -207,6 +221,7 @@ export interface WatchItemView {
 export interface DashboardPayload {
   home_postal: string;
   users: UserProfile[];
+  gift_lists?: GiftListSummary[];
   summary: {
     watches_total: number;
     watches_active: number;
@@ -251,6 +266,7 @@ export interface WishlistPayload {
     owner: { id: number; username: string; display_name: string };
     items: WatchItemView[];
   }>;
+  gift_lists?: GiftListSummary[];
   circle_viewer_ids: number[];
   default_wishlist_visibility: WishlistVisibility;
   shareable_users: Array<{ id: number; username: string; display_name: string }>;

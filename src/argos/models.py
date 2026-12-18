@@ -191,6 +191,9 @@ class WatchItem(Base):
     is_wishlisted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     wishlist_visibility: Mapped[str] = mapped_column(String(32), default="private", nullable=False)
     wishlist_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    gift_list_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("gift_lists.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     pinned_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
     variant_specs: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     structured_spec: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
@@ -225,6 +228,28 @@ class WatchItem(Base):
     claim: Mapped[Optional["WishlistClaim"]] = relationship(
         back_populates="watch_item", cascade="all, delete-orphan", uselist=False
     )
+    gift_list: Mapped[Optional["GiftList"]] = relationship(back_populates="items")
+
+
+class GiftList(Base):
+    """Separate secret gift wishlist for someone else (e.g. a child) with its own Cloudflare link."""
+
+    __tablename__ = "gift_lists"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    recipient_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    public_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    allow_claim: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    items: Mapped[List["WatchItem"]] = relationship(back_populates="gift_list")
 
 
 class WatchItemShare(Base):

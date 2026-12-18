@@ -15,6 +15,7 @@ from argos.auth import (
 )
 from argos.models import (
     ApiUsageLog,
+    GiftList,
     HermesActivity,
     Listing,
     ProviderGap,
@@ -557,6 +558,11 @@ def build_item_companion_view(
         "is_wishlisted": bool(getattr(item, "is_wishlisted", False)),
         "wishlist_visibility": getattr(item, "wishlist_visibility", "private"),
         "wishlist_notes": getattr(item, "wishlist_notes", ""),
+        "gift_list_id": getattr(item, "gift_list_id", None),
+        "gift_list_name": item.gift_list.name if getattr(item, "gift_list", None) else "",
+        "gift_recipient_name": (
+            item.gift_list.recipient_name if getattr(item, "gift_list", None) else ""
+        ),
         "pinned_url": getattr(item, "pinned_url", ""),
         "variant_specs": dict(getattr(item, "variant_specs", None) or {}),
         "structured_spec": normalize_structured_spec(
@@ -602,6 +608,7 @@ def build_dashboard_payload(
             selectinload(WatchItem.listings),
             selectinload(WatchItem.run_states),
             selectinload(WatchItem.item_shares),
+            selectinload(WatchItem.gift_list),
         )
         .order_by(WatchItem.id.asc())
     )
@@ -689,9 +696,28 @@ def build_dashboard_payload(
         }
         for u in users
     ]
+    gl_stmt = select(GiftList).order_by(GiftList.name.asc(), GiftList.id.asc())
+    if user_id is not None:
+        gl_stmt = gl_stmt.where(GiftList.owner_user_id == user_id)
+    gift_lists_rows = session.scalars(gl_stmt).all()
+    worker_base = (settings.cf_wishlist_worker_url or "").strip().rstrip("/")
+    gift_lists = [
+        {
+            "id": gl.id,
+            "name": gl.name,
+            "recipient_name": gl.recipient_name,
+            "public_token": gl.public_token,
+            "allow_claim": bool(gl.allow_claim),
+            "share_url": f"{worker_base}/{gl.public_token}" if (worker_base and gl.public_token) else "",
+            "item_count": sum(1 for i in enriched_items if i.get("gift_list_id") == gl.id),
+        }
+        for gl in gift_lists_rows
+    ]
+
     return {
         "home_postal": active_owner.home_postal if active_owner else settings.home_postal,
         "users": user_rows,
+        "gift_lists": gift_lists,
         "summary": {
             "watches_total": len(enriched_items),
             "watches_active": sum(1 for i in enriched_items if i["status"] == "active"),
@@ -764,7 +790,10 @@ def build_wishlist_payload(
 
     stmt = (
         select(WatchItem)
-        .where(WatchItem.is_wishlisted.is_(True), WatchItem.status != "archived")
+        .where(
+            WatchItem.status != "archived",
+            (WatchItem.is_wishlisted.is_(True)) | (WatchItem.gift_list_id.is_not(None)),
+        )
         .options(
             selectinload(WatchItem.owner),
             selectinload(WatchItem.benchmarks),
@@ -772,6 +801,7 @@ def build_wishlist_payload(
             selectinload(WatchItem.run_states),
             selectinload(WatchItem.item_shares),
             selectinload(WatchItem.claim),
+            selectinload(WatchItem.gift_list),
         )
         .order_by(WatchItem.updated_at.desc(), WatchItem.id.desc())
     )
@@ -779,9 +809,17 @@ def build_wishlist_payload(
 
     mine: List[Dict[str, Any]] = []
     shared_by_owner: Dict[int, Dict[str, Any]] = {}
+    gift_items_by_list: Dict[int, List[Dict[str, Any]]] = {}
     circle_cache: Dict[int, set[int]] = {}
 
     for it in items:
+        if it.gift_list_id is not None:
+            # Secret gift list items stay isolated from personal & circle wishlists.
+            if viewer_user_id is not None and it.user_id == viewer_user_id:
+                gift_items_by_list.setdefault(it.gift_list_id, []).append(
+                    build_item_companion_view(it, gap_map, settings)
+                )
+            continue
         if viewer_user_id is not None and it.user_id == viewer_user_id:
             # Strict anti-spoiler invariant: never attach claim info to owner items.
             mine.append(build_item_companion_view(it, gap_map, settings))
@@ -820,9 +858,35 @@ def build_wishlist_payload(
         else []
     )
     viewer_obj = session.get(User, viewer_user_id) if viewer_user_id is not None else None
+    worker_base = (settings.cf_wishlist_worker_url or "").strip().rstrip("/")
+    gift_lists_out: List[Dict[str, Any]] = []
+    if viewer_user_id is not None:
+        gl_rows = session.scalars(
+            select(GiftList)
+            .where(GiftList.owner_user_id == viewer_user_id)
+            .order_by(GiftList.name.asc(), GiftList.id.asc())
+        ).all()
+        for gl in gl_rows:
+            gl_items = gift_items_by_list.get(gl.id, [])
+            gift_lists_out.append(
+                {
+                    "id": gl.id,
+                    "name": gl.name,
+                    "recipient_name": gl.recipient_name,
+                    "public_token": gl.public_token,
+                    "allow_claim": bool(gl.allow_claim),
+                    "share_url": (
+                        f"{worker_base}/{gl.public_token}"
+                        if (worker_base and gl.public_token)
+                        else ""
+                    ),
+                    "items": gl_items,
+                }
+            )
     return {
         "mine": mine,
         "shared": list(shared_by_owner.values()),
+        "gift_lists": gift_lists_out,
         "circle_viewer_ids": viewer_circle,
         "default_wishlist_visibility": (
             viewer_obj.default_wishlist_visibility if viewer_obj else "private"
