@@ -708,7 +708,7 @@ def build_dashboard_payload(
             "recipient_name": gl.recipient_name,
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
-            "share_url": f"{worker_base}/{gl.public_token}" if (worker_base and gl.public_token) else "",
+            "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
             "item_count": sum(1 for i in enriched_items if i.get("gift_list_id") == gl.id),
         }
         for gl in gift_lists_rows
@@ -876,7 +876,7 @@ def build_wishlist_payload(
                     "public_token": gl.public_token,
                     "allow_claim": bool(gl.allow_claim),
                     "share_url": (
-                        f"{worker_base}/{gl.public_token}"
+                        f"{worker_base}/?s={gl.public_token}"
                         if (worker_base and gl.public_token)
                         else ""
                     ),

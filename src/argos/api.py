@@ -2207,7 +2207,7 @@ def create_app(
             "recipient_name": gl.recipient_name,
             "public_token": gl.public_token,
             "allow_claim": bool(gl.allow_claim),
-            "share_url": f"{worker_base}/{gl.public_token}" if (worker_base and gl.public_token) else "",
+            "share_url": f"{worker_base}/?s={gl.public_token}" if (worker_base and gl.public_token) else "",
             "item_count": item_count,
         }
 

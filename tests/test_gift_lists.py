@@ -37,7 +37,7 @@ def test_gift_list_crud_and_secret_isolation(client):
     gl = res.json()
     assert gl["name"] == "Leo's Birthday"
     assert gl["recipient_name"] == "Leo"
-    assert gl["share_url"].startswith("https://argos-wishlists.awdball.workers.dev/")
+    assert gl["share_url"].startswith("https://argos-wishlists.awdball.workers.dev/?s=")
 
     # Seed two watches: one personal wishlisted, one assigned to Leo's gift list
     with get_session() as session:
