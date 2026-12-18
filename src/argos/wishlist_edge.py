@@ -209,11 +209,7 @@ def _serialize_public_wishlist_items(
         if not img_url.startswith("https://"):
             img_url = ""
         labels = (recipient_labels or {}).get(item.id, [])
-        notes = item.wishlist_notes or ""
-        if include_recipient_prefix and labels:
-            who = " & ".join(labels)
-            prefix = f"[For: {who}]"
-            notes = f"{prefix} {notes}".strip() if notes else prefix
+        notes = (item.wishlist_notes or "").strip()
         items_out.append(
             {
                 "id": item.id,

@@ -154,7 +154,7 @@ def test_unified_and_multi_recipient_gift_lists(client):
 
         both_entry = next(i for i in snap_u["items"] if i["id"] == bid)
         assert both_entry["recipients"] == ["Ethan", "Drake"]
-        assert both_entry["wishlist_notes"].startswith("[For: Ethan & Drake]")
+        assert both_entry["wishlist_notes"] == "Family favorite"
 
         owner = session.query(User).first()
         wl = build_wishlist_payload(session, cfg, viewer_user_id=owner.id)

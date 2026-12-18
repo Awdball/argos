@@ -452,6 +452,7 @@ export async function handleRequest(request, env) {
                       <h2 class="title">${escapeHtml(item.name)}</h2>
                       <div class="badges">
                         ${item.category ? `<span class="badge">${escapeHtml(item.category)}</span>` : ""}
+                        ${Array.isArray(item.recipients) && item.recipients.length ? `<span class="badge" style="background:rgba(217,119,6,.16);color:#f59e0b;border-color:rgba(217,119,6,.45);font-weight:600;">For: ${escapeHtml(item.recipients.join(" & "))}</span>` : ""}
                         ${isClaimed ? `<span class="badge badge-claimed">Claimed</span>` : ""}
                       </div>
                     </div>
