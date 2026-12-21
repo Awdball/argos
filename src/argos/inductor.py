@@ -809,7 +809,7 @@ async def induct_item(
     mode = "in_stock" if str(watch_mode or "deal").strip().lower() == "in_stock" else "deal"
     clean_watch_url = (watch_url or "").strip()
     raw_is_url = raw_request.strip().startswith(("http://", "https://"))
-    if mode == "in_stock" and not clean_watch_url and raw_is_url:
+    if not clean_watch_url and raw_is_url:
         clean_watch_url = raw_request.strip()
     initial_stock_state = "unknown"
     url_only_stock_mode = mode == "in_stock" and bool(clean_watch_url) and raw_is_url
@@ -858,7 +858,11 @@ async def induct_item(
                 initial_stock_state = "in_stock"
             elif seed_parsed and seed_parsed.in_stock is False:
                 initial_stock_state = "out_of_stock"
-        research_input = (custom_name or "").strip() or raw_request
+        research_input = (
+            (custom_name or "").strip()
+            or (seed_parsed.title if seed_parsed and seed_parsed.title else "")
+            or (_slug_title_from_url(clean_watch_url) if raw_is_url and clean_watch_url else raw_request)
+        )
         val_info, val_hits = await _stage1_validate_product(research_input, eff_settings)
         canonical_name = (custom_name or "").strip() or val_info["canonical_name"]
         part_number = val_info["part_number"]
@@ -1257,8 +1261,6 @@ def enqueue_item_research(
     raw_is_url = raw_request.strip().startswith(("http://", "https://"))
     if not clean_url and raw_is_url:
         clean_url = raw_request.strip()
-        if watch_mode == "deal":
-            mode = "in_stock"
     url_only_stock = mode == "in_stock" and bool(clean_url) and raw_is_url
     provisional_name = (
         (custom_name or "").strip()

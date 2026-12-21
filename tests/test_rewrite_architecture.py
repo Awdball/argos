@@ -490,3 +490,19 @@ async def test_adaptive_browser_domain_pacing_and_cooldown(temp_db):
     err = await wait_or_check_browser_domain("walmart.com")
     assert err is not None
     assert "cooldown" in err
+
+
+def test_url_in_deal_mode_preserves_deal_mode(temp_db):
+    from argos.inductor import enqueue_item_research
+
+    item_id = enqueue_item_research(
+        "https://www.homedepot.com/p/Milwaukee-M18-FUEL-Blower-2724-20/302752040",
+        temp_db,
+        watch_mode="deal",
+    )
+    with get_session() as session:
+        it = session.get(WatchItem, item_id)
+        assert it is not None
+        assert it.watch_mode == "deal"
+        assert it.watch_url == "https://www.homedepot.com/p/Milwaukee-M18-FUEL-Blower-2724-20/302752040"
+        assert it.category == "researching"

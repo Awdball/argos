@@ -221,7 +221,7 @@ export function App() {
     const raw = quickInput.trim();
     if (!raw) return;
     const isUrl = /^https?:\/\//i.test(raw);
-    const effectiveMode = quickMode === "in_stock" || isUrl ? "in_stock" : "deal";
+    const effectiveMode = quickMode === "in_stock" ? "in_stock" : "deal";
     const resolvedWatchUrl = isUrl ? raw : quickWatchUrl.trim();
     setAdding(true);
     try {
