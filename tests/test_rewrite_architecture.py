@@ -506,3 +506,39 @@ def test_url_in_deal_mode_preserves_deal_mode(temp_db):
         assert it.watch_mode == "deal"
         assert it.watch_url == "https://www.homedepot.com/p/Milwaukee-M18-FUEL-Blower-2724-20/302752040"
         assert it.category == "researching"
+
+
+def test_patch_in_stock_to_deal_queues_reinduct_and_expands_providers(tmp_path):
+    from fastapi.testclient import TestClient
+    from argos.api import create_app
+    from argos.config import Settings
+    from argos.db import init_db
+
+    db_url = f"sqlite:///{tmp_path / 'test_switch_mode.db'}"
+    cfg = Settings(database_url=db_url, argos_require_auth=False, enable_queue_dispatch=False)
+    init_db(db_url)
+    app = create_app(settings=cfg, enable_background=False)
+    with TestClient(app) as tc:
+        with get_session() as session:
+            item = WatchItem(
+                name="Milwaukee M18 Blower",
+                raw_request="https://www.homedepot.com/p/Milwaukee-M18-FUEL-Blower-2724-20/302752040",
+                category="tools",
+                watch_mode="in_stock",
+                watch_url="https://www.homedepot.com/p/Milwaukee-M18-FUEL-Blower-2724-20/302752040",
+                active_providers=["stock_page"],
+                research_status="ready",
+                retail_baseline_usd=None,
+            )
+            session.add(item)
+            session.flush()
+            item_id = item.id
+
+        res = tc.patch(f"/api/items/{item_id}", json={"watch_mode": "deal"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["watch_mode"] == "deal"
+        assert body["research_status"] == "queued"
+        assert body["active_providers"] != ["stock_page"]
+        assert len(body["active_providers"]) > 1
+

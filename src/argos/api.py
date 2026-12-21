@@ -1878,8 +1878,31 @@ def create_app(
                     category=item.category,
                     negative_keywords=list(updates.get("negative_keywords") or item.negative_keywords or []),
                 )
+            old_watch_mode = getattr(item, "watch_mode", "deal")
             for field, val in updates.items():
                 setattr(item, field, val)
+            if (
+                old_watch_mode == "in_stock"
+                and getattr(item, "watch_mode", "deal") == "deal"
+                and (list(item.active_providers or []) == ["stock_page"] or item.retail_baseline_usd is None)
+            ):
+                item.research_status = "queued"
+                item.research_error = ""
+                if list(item.active_providers or []) == ["stock_page"]:
+                    from argos.providers.registry import default_active_providers
+
+                    item.active_providers = default_active_providers()
+                if cfg.enable_queue_dispatch:
+                    from argos.job_queue import enqueue_job
+
+                    enqueue_job(
+                        session,
+                        queue="ai",
+                        job_type="reinduct_item",
+                        watch_item_id=item.id,
+                        payload={"fetch_image": True},
+                        priority=2,
+                    )
             if viewer_ids is not None:
                 set_item_share_viewer_ids(session, item.id, item.user_id, viewer_ids)
             item.updated_at = utcnow()
